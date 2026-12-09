@@ -381,6 +381,7 @@
             + row(`Chance per draw of ${what}`, `${oneIn(p)} <small>(${pct(p)})</small>`)
             + row(`Drawn in ${n.toLocaleString('en')} draws`, `${hits}× <small>(expected ${n * p > 0 && n * p < 0.1 ? (n * p).toPrecision(2) : fmt(n * p)})</small>`)
             + extra
+            + mineRow(m, x, y)
             + (calm ? row('Terrain', `${calm.label} <small>(calmer than ${Math.round(calm.p * 100)}% of the map)</small>`) : '')
             + '<p class="tip-note">Every key has the same chance: calm ground does not change the odds (tested above).</p>';
     }
@@ -412,6 +413,200 @@
         m.canvas.addEventListener('pointerdown', show);
         m.canvas.addEventListener('pointerleave', () => { tip.hidden = true; });
     }
+
+    /* ---------- As suas chaves: pares riscados ("excluídos por si") ---------- */
+
+    const MINE_STORE = 'euroMyKeys';
+    const MINE_COLOR = '#5aa9ff';
+    const PAIR_P = comb(48, 3) / comb(50, 5); // um par de números sai 1 vez em 122,5 sorteios
+    const pairId = (a, b) => (a < b ? a * 100 + b : b * 100 + a);
+    const MINE = { text: '', keys: [], errors: [], nums: new Map(), stars: new Map(), mask: null, masked: 0, overlay: null, listeners: [] };
+
+    /** Lê "3 12 19 27 44 + 2 9", uma chave por linha (no máximo 3). */
+    function parseMine(text) {
+        const keys = [], errors = [];
+        text.split(/[\n;]+/).map((l) => l.trim()).filter(Boolean).forEach((line, i) => {
+            const [a, b = ''] = line.split('+');
+            const nums = [...new Set((a.match(/\d+/g) || []).map(Number))].sort((p, q) => p - q);
+            const stars = [...new Set((b.match(/\d+/g) || []).map(Number))].sort((p, q) => p - q);
+            if (nums.length !== 5 || nums.some((v) => v < 1 || v > 50)) errors.push(`Line ${i + 1}: needs five different numbers from 1 to 50.`);
+            else if (stars.length && (stars.length !== 2 || stars.some((v) => v < 1 || v > 12))) errors.push(`Line ${i + 1}: stars must be two different numbers from 1 to 12 (or none).`);
+            else if (keys.length >= 3) errors.push(`Line ${i + 1}: only the first 3 keys are used.`);
+            else keys.push({ nums, stars });
+        });
+        return { keys, errors };
+    }
+
+    function setMine(text) {
+        const { keys, errors } = parseMine(text);
+        Object.assign(MINE, { text, keys, errors, nums: new Map(), stars: new Map(), mask: null, masked: 0, overlay: null });
+        keys.forEach((k, i) => {
+            pairs(k.nums).forEach(([a, b]) => { if (a < b && !MINE.nums.has(pairId(a, b))) MINE.nums.set(pairId(a, b), i + 1); });
+            if (k.stars.length && !MINE.stars.has(pairId(...k.stars))) MINE.stars.set(pairId(...k.stars), i + 1);
+        });
+        if (keys.length) {
+            // Todas as chaves de 5 números que contêm pelo menos um par excluído (17 296 por par).
+            const total = TYPES.rnums.total;
+            const mask = new Uint8Array(total);
+            for (const id of MINE.nums.keys()) {
+                const a = Math.floor(id / 100), b = id % 100;
+                const rest = [];
+                for (let v = 1; v <= 50; v++) if (v !== a && v !== b) rest.push(v);
+                for (let i = 0; i < 48; i++) for (let j = i + 1; j < 48; j++) for (let k = j + 1; k < 48; k++) {
+                    const key = [a, b, rest[i], rest[j], rest[k]].sort((p, q) => p - q);
+                    mask[rankOf(key, 50)] = 1;
+                }
+            }
+            let masked = 0;
+            for (let r = 0; r < total; r++) masked += mask[r];
+            Object.assign(MINE, { mask, masked });
+        }
+        try { localStorage.setItem(MINE_STORE, text); } catch (e) { /* modo privado */ }
+        MINE.listeners.forEach((f) => f());
+    }
+
+    const keyHasMine = (key) => pairs(key).some(([a, b]) => a < b && MINE.nums.has(pairId(a, b)));
+
+    /** Desenha os pares excluídos por cima do mapa. */
+    function drawMine(ctx, m) {
+        if (!MINE.keys.length) return;
+        const t = m.type, D = t.display;
+        ctx.save();
+        ctx.strokeStyle = MINE_COLOR;
+        if (t.kind === 'pairs') {
+            const cell = D / t.K;
+            ctx.lineWidth = Math.max(1.2, cell / 7);
+            for (const id of (t.star ? MINE.stars : MINE.nums).keys()) {
+                const a = Math.floor(id / 100), b = id % 100;
+                for (const [x, y] of [[a, b], [b, a]]) {
+                    const x0 = (x - 1) * cell, y0 = (y - 1) * cell;
+                    ctx.strokeRect(x0 + 0.5, y0 + 0.5, cell - 1, cell - 1);
+                    ctx.beginPath();
+                    ctx.moveTo(x0 + 1, y0 + 1); ctx.lineTo(x0 + cell - 1, y0 + cell - 1);
+                    ctx.moveTo(x0 + cell - 1, y0 + 1); ctx.lineTo(x0 + 1, y0 + cell - 1);
+                    ctx.stroke();
+                }
+            }
+        } else if (t.star) {
+            const cell = D / t.K;
+            ctx.lineWidth = Math.max(2, cell / 12);
+            for (const id of MINE.stars.keys()) {
+                const r = rankOf([Math.floor(id / 100), id % 100], 12);
+                const x0 = (r % t.K) * cell, y0 = Math.floor(r / t.K) * cell;
+                ctx.strokeRect(x0 + 3, y0 + 3, cell - 6, cell - 6);
+                ctx.beginPath();
+                ctx.moveTo(x0 + 6, y0 + 6); ctx.lineTo(x0 + cell - 6, y0 + cell - 6);
+                ctx.moveTo(x0 + cell - 6, y0 + 6); ctx.lineTo(x0 + 6, y0 + cell - 6);
+                ctx.stroke();
+            }
+        } else if (MINE.mask) {
+            // 2 milhões de chaves: uma camada de 1456×1456 em que cada pixel é uma chave.
+            if (!MINE.overlay) {
+                const c = document.createElement('canvas');
+                c.width = c.height = t.K;
+                const img = c.getContext('2d').createImageData(t.K, t.K);
+                for (let r = 0; r < t.total; r++) {
+                    if (!MINE.mask[r]) continue;
+                    img.data.set([90, 169, 255, 150], r * 4);
+                }
+                c.getContext('2d').putImageData(img, 0, 0);
+                MINE.overlay = c;
+            }
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(MINE.overlay, 0, 0, D, D);
+        }
+        ctx.restore();
+    }
+
+    /** Linha da caixa do rato quando a célula é de um par excluído. */
+    function mineRow(m, x, y) {
+        if (!MINE.keys.length) return '';
+        const t = m.type;
+        let from = 0;
+        if (t.kind === 'pairs') from = x !== y && (t.star ? MINE.stars : MINE.nums).get(pairId(x, y));
+        else {
+            const rank = (y - 1) * t.K + x - 1;
+            if (rank >= t.total) return '';
+            const key = unrank(rank, t.n, t.k);
+            if (t.star) from = MINE.stars.get(pairId(...key));
+            else if (MINE.mask && MINE.mask[rank]) from = pairs(key).map(([a, b]) => a < b && MINE.nums.get(pairId(a, b))).find(Boolean);
+        }
+        return from ? `<div class="tip-mine"><span>Excluded by you</span><b>pair from your key ${from}</b></div>` : '';
+    }
+
+    /** Painel: contas, histórico e chaves sugeridas sem nenhum par excluído. */
+    function mineReport(real, starFrom) {
+        const N = real.length;
+        const starDraws = real.filter((d) => d.date >= starFrom);
+        const total = TYPES.rnums.total;
+        const n = (v) => v.toLocaleString('en');
+        const keysHtml = MINE.keys.map((k, i) => {
+            let best = { m: -1 };
+            let together = 0;
+            for (const d of real) {
+                const mn = k.nums.filter((v) => d.nums.includes(v)).length;
+                const ms = k.stars.filter((v) => d.stars.includes(v)).length;
+                if (mn * 10 + ms > best.m) best = { m: mn * 10 + ms, mn, ms, date: d.date };
+                together += pairs(d.nums).filter(([a, b]) => a < b && k.nums.includes(a) && k.nums.includes(b)).length;
+            }
+            return `<tr><td>${i + 1}</td><td class="balls">${k.nums.map((v) => ball(v)).join('')}${k.stars.map((v) => ball(v, true)).join('')}</td>`
+                + `<td>${together}× <small class="muted">(expected ${fmt(N * 10 * PAIR_P)})</small></td>`
+                + `<td>${best.mn} numbers${k.stars.length ? ` + ${best.ms} star${best.ms === 1 ? '' : 's'}` : ''} <small class="muted">(${dateText(best.date)})</small></td></tr>`;
+        }).join('');
+
+        // Histórico: sorteios que trouxeram pelo menos um par excluído, contra o esperado.
+        const E = MINE.nums.size, Sx = MINE.stars.size;
+        const pNum = MINE.masked / total, pStar = Sx / 66;
+        const hitNum = real.filter((d) => keyHasMine(d.nums)).length;
+        const hitStar = starDraws.filter((d) => MINE.stars.has(pairId(...d.stars))).length;
+        const pairHits = real.reduce((s, d) => s + pairs(d.nums).filter(([a, b]) => a < b && MINE.nums.has(pairId(a, b))).length, 0);
+        const pClean = (1 - pNum) * (1 - pStar);
+        const z = (obs, exp, p, cnt) => (obs - exp) / Math.sqrt(cnt * p * (1 - p) || 1);
+        const zNum = z(hitNum, N * pNum, pNum, N);
+        const verdict = Math.abs(zNum) < 2
+            ? `<strong>Your pairs come out as often as any other pairs.</strong> Not winning with them is ordinary bad luck, not a sign that they will not come out.`
+            : zNum < 0 ? `<strong>Your pairs came out less often than chance</strong> (z = ${zNum.toFixed(2)}), but past draws do not change the next one.`
+                : `<strong>Your pairs came out more often than chance</strong> (z = ${zNum.toFixed(2)}).`;
+
+        return `<table class="euro-table"><tr><th>#</th><th>Your key</th><th>Its pairs drawn together</th><th>Best result ever</th></tr>${keysHtml}</table>
+            <div class="euro-kpis">
+                <div><b>${E}</b><span>number pairs struck out${Sx ? ` · ${Sx} star pair${Sx > 1 ? 's' : ''}` : ''}</span></div>
+                <div><b>${n(total - MINE.masked)}</b><span>keys of 5 numbers left (of ${n(total)})</span></div>
+                <div><b>${pct(pNum)}</b><span>chance the next draw contains one of your number pairs</span></div>
+                <div><b>${pct(1 - pClean)}</b><span>chance it contains any struck-out pair (numbers or stars)</span></div>
+            </div>
+            <table class="euro-table">
+                <tr><th>In the past</th><th>Real</th><th>Expected by chance</th></tr>
+                <tr><td>Draws with at least one of your number pairs</td><td>${n(hitNum)} of ${n(N)}</td><td>${fmt(N * pNum)}</td></tr>
+                <tr><td>Appearances of your number pairs</td><td>${n(pairHits)}</td><td>${fmt(N * E * PAIR_P)}</td></tr>
+                ${Sx ? `<tr><td>Draws with one of your star pairs (since ${dateText(starFrom)})</td><td>${n(hitStar)} of ${n(starDraws.length)}</td><td>${fmt(starDraws.length * pStar)}</td></tr>` : ''}
+            </table>
+            <p>${verdict}</p>
+            <h4>Keys that avoid every struck-out pair <button type="button" class="terrain-reroll mykeys-more">↻ Other keys</button></h4>
+            <div class="mykeys-suggest">${suggestMine().map((k) => `<p class="balls">${k.nums.map((v) => ball(v)).join('')}${k.stars.map((v) => ball(v, true)).join('')}</p>`).join('')}</div>
+            <p class="note">Striking pairs out does <strong>not</strong> make the other keys more likely: each full key still wins 1 in 139,838,160.
+                It only means that in the ${pct(1 - pClean)} of draws that bring one of these pairs, none of the keys above can win the jackpot.
+                The suggested keys are random among those left, and share no pair with each other, so they never all miss for the same reason.</p>`;
+    }
+
+    /** 3 chaves ao acaso sem pares excluídos e sem pares em comum entre elas. */
+    function suggestMine() {
+        const used = new Set(MINE.nums.keys()), usedStars = new Set(MINE.stars.keys());
+        const out = [];
+        for (let tries = 0; out.length < 3 && tries < 5000; tries++) {
+            const nums = pick(50, 5);
+            const ids = pairs(nums).filter(([a, b]) => a < b).map(([a, b]) => pairId(a, b));
+            if (ids.some((id) => used.has(id))) continue;
+            let stars;
+            do stars = pick(12, 2); while (usedStars.has(pairId(...stars)));
+            ids.forEach((id) => used.add(id));
+            usedStars.add(pairId(...stars));
+            out.push({ nums, stars });
+        }
+        return out;
+    }
+
+    try { MINE.text = localStorage.getItem(MINE_STORE) || ''; } catch (e) { /* modo privado */ }
 
     /* ---------- Secções ---------- */
 
@@ -484,6 +679,13 @@
                 if (landing && m.server) {
                     drawLanding(m.ctx, m, m.server);
                     drawEmpty(m.ctx, m);
+                    drawMine(m.ctx, m);
+                    if (timer) {
+                        const recent = m.steps.slice(Math.max(0, count - 5), count);
+                        const lastStep = recent[recent.length - 1];
+                        drawImpacts(m.ctx, m, lastStep && lastStep.date === date ? recent : []);
+                        drawYear(m.ctx, m, date.slice(0, 4));
+                    }
                     continue;
                 }
                 if (view.value === 'hits' && m.type.kind === 'rank' && !m.type.star) { // 2 milhões de chaves: um ponto por sorteio
@@ -497,8 +699,14 @@
                 if (view.value === 'hits') drawBands(m.ctx, m);
                 const recent = m.steps.slice(Math.max(0, count - 5), count);
                 const lastStep = recent[recent.length - 1];
+                drawMine(m.ctx, m);
                 drawImpacts(m.ctx, m, lastStep && lastStep.date === date ? recent : []);
                 drawYear(m.ctx, m, timer && date ? date.slice(0, 4) : '');
+            }
+            if (landing && timer && last) {
+                info.innerHTML = `<strong>Calm vs expected</strong> (final map, all draws) · impacts falling: <strong>${dateText(date)}</strong> · `
+                    + last.balls.map((b) => ball(b)).join('');
+                return;
             }
             if (landing) {
                 info.innerHTML = '<strong>Calm vs expected</strong> (all draws): green = hit less than chance predicts, red = more. '
@@ -530,14 +738,13 @@
             else timer = requestAnimationFrame(tick);
         };
         const start = () => {
-            if (view.value === 'landing') view.value = 'relief';
             if (+slider.value >= +slider.max) slider.value = '0';
             play.textContent = '❚❚ Pause';
             timer = requestAnimationFrame(tick);
         };
         play.addEventListener('click', () => (timer ? stop() : start()));
         slider.addEventListener('input', () => (timer ? stop() : render()));
-        view.addEventListener('change', () => (timer && view.value === 'landing' ? stop() : render()));
+        view.addEventListener('change', () => render());
         source.addEventListener('change', () => {
             if (timer) stop();
             setSource(source.value);
@@ -547,6 +754,25 @@
             source.value = 'random';
             source.dispatchEvent(new Event('change'));
         });
+        MINE.listeners.push(() => { if (!timer) render(); });
+        const mineBox = $('.mykeys');
+        if (mineBox) {
+            const input = mineBox.querySelector('.mykeys-input'), err = mineBox.querySelector('.mykeys-error'), out = mineBox.querySelector('.mykeys-result');
+            const show = () => {
+                err.hidden = !MINE.errors.length;
+                err.textContent = MINE.errors.join(' ');
+                out.innerHTML = MINE.keys.length ? mineReport(real, starFrom) : '';
+            };
+            MINE.listeners.push(show);
+            input.value = MINE.text;
+            let wait;
+            input.addEventListener('input', () => { clearTimeout(wait); wait = setTimeout(() => setMine(input.value), 400); });
+            out.addEventListener('click', (ev) => {
+                if (ev.target.closest('.mykeys-more')) out.querySelector('.mykeys-suggest').innerHTML = suggestMine().map((k) => `<p class="balls">${k.nums.map((v) => ball(v)).join('')}${k.stars.map((v) => ball(v, true)).join('')}</p>`).join('');
+            });
+        }
+        if (MINE.text && !MINE.keys.length && !MINE.errors.length) setMine(MINE.text);
+        else if (mineBox) MINE.listeners.at(-1)();
         $('.terrain-status').hidden = true;
         $('.terrain-body').hidden = false;
 

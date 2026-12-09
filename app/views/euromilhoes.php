@@ -365,6 +365,15 @@ ksort($nums);
                     <figcaption><strong>Stars</strong>: x = one star, y = the other (since <?= $date($r['star_from']) ?>).</figcaption>
                 </figure>
             </div>
+            <div class="mykeys">
+                <h3>Your keys: strike out their pairs</h3>
+                <p class="muted">Type the 2 or 3 keys you usually play, one per line (five numbers, then <code>+</code> and the two stars).
+                    Their pairs are struck out on all four maps as “excluded by you”, and the page checks the idea against every past draw.
+                    The keys stay in this browser only.</p>
+                <textarea class="mykeys-input" rows="3" spellcheck="false" placeholder="3 12 19 27 44 + 2 9&#10;5 8 21 33 47 + 4 11" aria-label="Your keys, one per line"></textarea>
+                <p class="mykeys-error" hidden></p>
+                <div class="mykeys-result"></div>
+            </div>
         </div>
 
         <h3>Landing sites: the calmest ground</h3>
