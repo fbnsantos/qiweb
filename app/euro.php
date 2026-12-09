@@ -551,7 +551,10 @@ function euro_analyze(int $sims = 1000): array
         ];
     }
 
-    // 9. Bateria de testes com correção de Holm-Bonferroni
+    // 9. Terreno de impactos e teste da hipótese "zonas calmas saem mais"
+    $terrain = euro_terrain($draws, $starDraws);
+
+    // 10. Bateria de testes com correção de Holm-Bonferroni
     $two = fn(string $k) => min(1.0, 2 * min($mc[$k]['p_upper'], $mc[$k]['p_lower']));
     $tests = [
         ['id' => 'chi2_nums', 'name' => 'Uniformity of numbers (χ², 49 df)', 'stat' => $obs['chi2_nums'], 'p' => euro_chi2_p($obs['chi2_nums'], EURO_NUMS - 1)],
@@ -565,6 +568,8 @@ function euro_analyze(int $sims = 1000): array
         ['id' => 'max_trio', 'name' => 'Most frequent trio vs Monte Carlo', 'stat' => $obs['max_trio'], 'p' => $mc['max_trio']['p_upper']],
         ['id' => 'quad_repeats', 'name' => 'Repeated 4-number combinations vs Monte Carlo', 'stat' => $obs['quad_repeats'], 'p' => $two('quad_repeats')],
         ['id' => 'max_count', 'name' => 'Hottest number vs Monte Carlo', 'stat' => $obs['max_count'], 'p' => $mc['max_count']['p_upper']],
+        ['id' => 'terrain_nums', 'name' => 'Impact terrain: drawn pairs land in calm zones (numbers)', 'stat' => $terrain['nums']['hypothesis']['z'], 'p' => $terrain['nums']['hypothesis']['p']],
+        ['id' => 'terrain_stars', 'name' => 'Impact terrain: drawn stars land in calm zones', 'stat' => $terrain['stars']['hypothesis']['z'], 'p' => $terrain['stars']['hypothesis']['p']],
         ['id' => 'min_count', 'name' => 'Coldest number vs Monte Carlo', 'stat' => $obs['min_count'], 'p' => $mc['min_count']['p_lower']],
     ];
     $order = array_keys($tests);
@@ -612,6 +617,7 @@ function euro_analyze(int $sims = 1000): array
             'ljung_box' => round($obs['ljung_box'], 2)],
         'montecarlo' => $mc,
         'tests' => $tests,
+        'terrain' => $terrain,
         'bias' => ['numbers' => $biasedNums, 'stars' => $biasedStars,
             'significant_tests' => count(array_filter($tests, fn($t) => $t['significant']))],
     ];
@@ -730,4 +736,363 @@ function euro_draws_json(): void
     }
     echo json_encode(['star_from' => EURO_STAR_ERAS[2][0],
         'draws' => array_map(fn($r) => [$r[0], ...array_map('intval', array_slice($r, 1))], $rows)]);
+}
+
+/* ---------- Terreno de impactos ---------- */
+
+/*
+ * Cada chave é um conjunto de pontos num mapa: nos números, cada par ordenado (a, b) de bolas diferentes
+ * (20 pontos num mapa 50×50); nas estrelas, (s1, s2) e (s2, s1) num mapa 12×12. Cada sorteio cava crateras
+ * nesses pontos com raio igual à distância mínima entre os pontos da chave atual e os da anterior.
+ * O mesmo modelo é animado em assets/euro-terrain.js (lá ao píxel, aqui ao centro de cada célula).
+ */
+const EURO_CRATER_DEPTH = 0.35; // profundidade = 0,35 × raio
+const EURO_CRATER_RIM = 1.35;   // o rebordo vai até 1,35 × raio
+const EURO_TERRAIN_WARMUP = 50; // sorteios antes de começar a testar a hipótese
+
+function euro_points(array $balls): array
+{
+    $p = [];
+    foreach ($balls as $a) {
+        foreach ($balls as $b) {
+            if ($a !== $b) {
+                $p[] = [$a, $b];
+            }
+        }
+    }
+    return $p;
+}
+
+/** Distância mínima entre duas chaves no mapa (o mapa é simétrico, por isso basta metade dos pontos atuais). */
+function euro_min_dist(array $balls, array $prevPts): float
+{
+    $m = PHP_INT_MAX;
+    $n = count($balls);
+    for ($i = 0; $i < $n; $i++) {
+        for ($j = $i + 1; $j < $n; $j++) {
+            $x = $balls[$i];
+            $y = $balls[$j];
+            foreach ($prevPts as [$px, $py]) {
+                $d = ($x - $px) ** 2 + ($y - $py) ** 2;
+                if ($d < $m) {
+                    if ($d === 0) {
+                        return 0.0;
+                    }
+                    $m = $d;
+                }
+            }
+        }
+    }
+    return sqrt($m);
+}
+
+/** Raios de impacto de uma sequência de chaves (o primeiro sorteio não tem anterior: raio 1). */
+function euro_radii(array $keys): array
+{
+    $out = [];
+    $prev = null;
+    foreach ($keys as $k) {
+        $out[] = $prev === null ? 1.0 : euro_min_dist($k, $prev);
+        $prev = euro_points($k);
+    }
+    return $out;
+}
+
+/** Cava as crateras de um sorteio no terreno $h (K×K, índice (y−1)·K + x−1, valor no centro de cada célula). */
+function euro_crater(array &$h, int $K, array $pts, float $r): void
+{
+    $R = max($r, 0.5);
+    $depth = $R * EURO_CRATER_DEPTH;
+    $outer = $R * EURO_CRATER_RIM;
+    foreach ($pts as [$x, $y]) {
+        $x0 = max(1, (int) ceil($x - $outer));
+        $x1 = min($K, (int) floor($x + $outer));
+        $y0 = max(1, (int) ceil($y - $outer));
+        $y1 = min($K, (int) floor($y + $outer));
+        for ($cy = $y0; $cy <= $y1; $cy++) {
+            for ($cx = $x0; $cx <= $x1; $cx++) {
+                $d = sqrt(($cx - $x) ** 2 + ($cy - $y) ** 2);
+                if ($d < $R) {
+                    $h[($cy - 1) * $K + $cx - 1] -= $depth * (1 - ($d / $R) ** 2);
+                } elseif ($d < $outer) {
+                    $h[($cy - 1) * $K + $cx - 1] += $depth * 0.25 * (1 - ($d - $R) / ($outer - $R)) ** 2;
+                }
+            }
+        }
+    }
+}
+
+/** Percentil de calma de um valor: fração dos pares mais atingidos (mais baixos) do que ele; empates contam metade. */
+function euro_calm_rank(array $sorted, float $v): float
+{
+    $n = count($sorted);
+    $lo = 0;
+    $hi = $n;
+    while ($lo < $hi) { // primeiro índice com valor >= v
+        $mid = ($lo + $hi) >> 1;
+        $sorted[$mid] < $v - 1e-12 ? $lo = $mid + 1 : $hi = $mid;
+    }
+    $below = $lo;
+    $hi = $n;
+    while ($lo < $hi) { // primeiro índice com valor > v
+        $mid = ($lo + $hi) >> 1;
+        $sorted[$mid] <= $v + 1e-12 ? $lo = $mid + 1 : $hi = $mid;
+    }
+    return ($below + ($lo - $below) / 2) / $n;
+}
+
+/** Chave "mais calma" aproximada (gulosa): o par mais calmo e depois, um a um, o número que menos impacto soma. */
+function euro_greedy_key(array $h, int $K, int $size): array
+{
+    $best = -INF;
+    $key = [1, 2];
+    for ($a = 1; $a <= $K; $a++) {
+        for ($b = $a + 1; $b <= $K; $b++) {
+            $v = $h[($b - 1) * $K + $a - 1];
+            if ($v > $best) {
+                $best = $v;
+                $key = [$a, $b];
+            }
+        }
+    }
+    while (count($key) < $size) {
+        $best = -INF;
+        $pickN = 0;
+        for ($c = 1; $c <= $K; $c++) {
+            if (in_array($c, $key, true)) {
+                continue;
+            }
+            $s = 0.0;
+            foreach ($key as $k) {
+                $s += $h[($c - 1) * $K + $k - 1];
+            }
+            if ($s > $best) {
+                $best = $s;
+                $pickN = $c;
+            }
+        }
+        $key[] = $pickN;
+    }
+    sort($key);
+    return $key;
+}
+
+/**
+ * Pesquisa exaustiva das chaves de 5 números com menos impacto (soma do terreno nos seus 10 pares).
+ * Devolve as $want melhores com, no máximo, 3 números em comum entre si, para dar alternativas reais.
+ */
+function euro_landing_keys(array $h, int $want = 5): array
+{
+    $K = EURO_NUMS;
+    $H = [];
+    for ($a = 1; $a <= $K; $a++) {
+        for ($b = 1; $b <= $K; $b++) {
+            $H[$a][$b] = $h[($b - 1) * $K + $a - 1];
+        }
+    }
+    $heap = new SplMinHeap();
+    $keep = 300;
+    $floor = -INF;
+    for ($a = 1; $a <= $K - 4; $a++) {
+        $Ha = $H[$a];
+        for ($b = $a + 1; $b <= $K - 3; $b++) {
+            $s2 = $Ha[$b];
+            $Hb = $H[$b];
+            for ($c = $b + 1; $c <= $K - 2; $c++) {
+                $s3 = $s2 + $Ha[$c] + $Hb[$c];
+                $Hc = $H[$c];
+                for ($d = $c + 1; $d <= $K - 1; $d++) {
+                    $s4 = $s3 + $Ha[$d] + $Hb[$d] + $Hc[$d];
+                    $Hd = $H[$d];
+                    for ($e = $d + 1; $e <= $K; $e++) {
+                        $s5 = $s4 + $Ha[$e] + $Hb[$e] + $Hc[$e] + $Hd[$e];
+                        if ($s5 > $floor) {
+                            $heap->insert([$s5, [$a, $b, $c, $d, $e]]);
+                            if ($heap->count() > $keep) {
+                                $heap->extract();
+                                $floor = $heap->top()[0];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    $all = [];
+    while (!$heap->isEmpty()) {
+        $all[] = $heap->extract();
+    }
+    $all = array_reverse($all); // melhor primeiro
+    $out = [];
+    foreach ($all as [$score, $key]) {
+        foreach ($out as $o) {
+            if (count(array_intersect($o['nums'], $key)) > 3) {
+                continue 2;
+            }
+        }
+        $out[] = ['nums' => $key, 'score' => round($score, 3)];
+        if (count($out) >= $want) {
+            break;
+        }
+    }
+    return [$out, round($all[0][0] ?? 0, 3), round(end($all)[0] ?? 0, 3)];
+}
+
+function euro_radius_hist(array $radii, float $binW, int $bins): array
+{
+    $h = array_fill(0, $bins, 0);
+    foreach ($radii as $r) {
+        $h[min($bins - 1, (int) floor($r / $binW + 1e-9))]++;
+    }
+    $n = max(1, count($radii));
+    return array_map(fn($v) => round($v / $n, 5), $h);
+}
+
+/**
+ * Terreno completo + teste da hipótese "zonas muito atingidas saem menos": antes de cada sorteio (depois de
+ * EURO_TERRAIN_WARMUP), vê em que percentil de calma caem os pares sorteados e quantos números acertaria
+ * a chave mais calma desse momento.
+ */
+function euro_terrain(array $draws, array $starDraws): array
+{
+    $out = [];
+    foreach (['nums' => [$draws, EURO_NUMS, 5], 'stars' => [$starDraws, EURO_STARS, 2]] as $kind => [$list, $K, $size]) {
+        $keys = array_column($list, $kind);
+        $N = count($keys);
+        $radii = euro_radii($keys);
+        // Terreno esperado ao acaso (média de 20 histórias aleatórias): as bordas do mapa levam menos crateras
+        // só por geometria, por isso a "calma" mede-se em relação a isto e não ao terreno em bruto.
+        $exp = array_fill(0, $K * $K, 0.0);
+        for ($s = 0; $s < 20; $s++) {
+            $sim = [];
+            for ($t = 0; $t < $N; $t++) {
+                $sim[] = euro_random_pick($K, $size);
+            }
+            foreach (euro_radii($sim) as $t => $r) {
+                euro_crater($exp, $K, euro_points($sim[$t]), $r);
+            }
+        }
+        $exp = array_map(fn($v) => $v / 20, $exp);
+        // A forma do terreno esperado é posta à escala do real (mesma soma), para a calma ser relativa:
+        // conta onde caíram as crateras, não se no total foram maiores ou menores.
+        $sumExp = array_sum($exp) ?: -1.0;
+        $h = array_fill(0, $K * $K, 0.0);
+        $hits = array_fill(0, $K * $K, 0);
+        $ranks = [];
+        $matches = array_fill(0, $size + 1, 0);
+        for ($t = 0; $t < $N; $t++) {
+            $key = $keys[$t];
+            if ($t >= EURO_TERRAIN_WARMUP) {
+                $f = array_sum($h) / $sumExp;
+                $an = [];
+                foreach ($h as $i => $v) {
+                    $an[$i] = $v - $exp[$i] * $f;
+                }
+                $pairVals = [];
+                for ($a = 1; $a <= $K; $a++) {
+                    for ($b = $a + 1; $b <= $K; $b++) {
+                        $pairVals[] = $an[($b - 1) * $K + $a - 1];
+                    }
+                }
+                sort($pairVals);
+                for ($i = 0; $i < $size; $i++) {
+                    for ($j = $i + 1; $j < $size; $j++) {
+                        $ranks[] = euro_calm_rank($pairVals, $an[($key[$j] - 1) * $K + $key[$i] - 1]);
+                    }
+                }
+                $matches[count(array_intersect(euro_greedy_key($an, $K, $size), $key))]++;
+            }
+            $pts = euro_points($key);
+            foreach ($pts as [$x, $y]) {
+                $hits[($y - 1) * $K + $x - 1]++;
+            }
+            euro_crater($h, $K, $pts, $radii[$t]);
+        }
+
+        // Teste: sob o acaso, o percentil de calma dos pares sorteados é uniforme (média 0,5, variância 1/12).
+        $nr = count($ranks);
+        $meanRank = $nr ? array_sum($ranks) / $nr : 0.5;
+        $pairsPerDraw = $size * ($size - 1) / 2;
+        $z = $nr ? ($meanRank - 0.5) / sqrt(1 / 12 / $nr) : 0.0;
+        $played = array_sum($matches);
+        $expMatch = $size * $size / $K;
+        $varMatch = $size * ($size / $K) * (1 - $size / $K) * ($K - $size) / ($K - 1);
+        $meanMatch = $played ? array_sum(array_map(fn($k, $c) => $k * $c, array_keys($matches), $matches)) / $played : 0.0;
+
+        // Recordes
+        $tail = array_slice($radii, 1, null, true);
+        $bigT = $tail ? array_search(max($tail), $tail, true) : 0;
+        $busy = array_search(max($hits), $hits, true);
+        $minH = min($h);
+        $deep = array_search($minH, $h, true);
+
+        // Raios em 30 histórias aleatórias (linha de referência do histograma).
+        $rnd = [];
+        for ($s = 0; $s < 30; $s++) {
+            $sim = [];
+            for ($t = 0; $t < $N; $t++) {
+                $sim[] = euro_random_pick($K, $size);
+            }
+            array_push($rnd, ...array_slice(euro_radii($sim), 1));
+        }
+        [$binW, $bins] = $kind === 'nums' ? [0.5, 21] : [1.0, 10];
+
+        // Zonas calmas: pares e números, medidos pela anomalia final (real − esperado).
+        $an = [];
+        $f = array_sum($h) / $sumExp;
+        foreach ($h as $i => $v) {
+            $an[$i] = $v - $exp[$i] * $f;
+        }
+        $pairs = [];
+        for ($a = 1; $a <= $K; $a++) {
+            for ($b = $a + 1; $b <= $K; $b++) {
+                $pairs[] = ['pair' => [$a, $b], 'h' => round($an[($b - 1) * $K + $a - 1], 3)];
+            }
+        }
+        usort($pairs, fn($x, $y) => $y['h'] <=> $x['h']);
+        $row = [];
+        for ($n = 1; $n <= $K; $n++) {
+            $s = 0.0;
+            for ($m = 1; $m <= $K; $m++) {
+                $s += $n === $m ? 0 : $an[($m - 1) * $K + $n - 1];
+            }
+            $row[$n] = round($s / ($K - 1), 3);
+        }
+        arsort($row);
+
+        $out[$kind] = [
+            'draws' => $N,
+            'records' => [
+                'mean_radius' => round(array_sum($tail) / max(1, count($tail)), 3),
+                'median_radius' => round((function ($v) { sort($v); return $v[intdiv(count($v), 2)] ?? 0; })(array_values($tail)), 3),
+                'direct_hits' => count(array_filter($tail, fn($r) => $r == 0)),
+                'biggest' => ['r' => round($radii[$bigT] ?? 0, 2), 'date' => $list[$bigT]['date'] ?? '', 'key' => $keys[$bigT] ?? []],
+                'busiest' => ['point' => [$busy % $K + 1, intdiv($busy, $K) + 1], 'hits' => $hits[$busy]],
+                'deepest' => ['point' => [$deep % $K + 1, intdiv($deep, $K) + 1], 'depth' => round(-$minH, 2)],
+            ],
+            // Mapa da anomalia por célula, para a vista "locais de aterragem" da página.
+            'anomaly' => array_map(fn($v) => round($v, 1), $an),
+            'hist' => ['bin' => $binW, 'real' => euro_radius_hist($tail, $binW, $bins), 'random' => euro_radius_hist($rnd, $binW, $bins),
+                'random_mean' => round(array_sum($rnd) / max(1, count($rnd)), 3)],
+            'calm_pairs' => array_slice($pairs, 0, 10),
+            'impacted_pairs' => array_reverse(array_slice($pairs, -5)),
+            'calm_numbers' => array_slice($row, 0, 10, true),
+            'impacted_numbers' => array_reverse(array_slice($row, -5, null, true), true),
+            'hypothesis' => [
+                'from' => $list[min(EURO_TERRAIN_WARMUP, $N - 1)]['date'] ?? '',
+                'tested_draws' => $played, 'tested_pairs' => $nr, 'pairs_per_draw' => $pairsPerDraw,
+                'mean_calm_rank' => round($meanRank, 4), 'z' => round($z, 3), 'p' => euro_z_p($z),
+                'matches' => $matches, 'mean_match' => round($meanMatch, 4), 'expected_match' => round($expMatch, 4),
+                'match_z' => $played ? round(($meanMatch - $expMatch) / sqrt($varMatch / $played), 3) : 0.0,
+            ],
+        ];
+        if ($kind === 'nums') {
+            [$landing, $bestScore, ] = euro_landing_keys($an);
+            $out[$kind]['landing'] = $landing;
+            $out[$kind]['landing_best'] = $bestScore;
+        } else {
+            $out[$kind]['landing'] = array_map(fn($p) => ['stars' => $p['pair'], 'score' => $p['h']], array_slice($pairs, 0, 5));
+        }
+    }
+    return $out;
 }

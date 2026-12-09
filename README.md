@@ -52,7 +52,8 @@ por Monte Carlo (1 000 histórias ≈ 3 milhões de sorteios, ~10 s) e deteção
 Holm-Bonferroni. No fim, um "terreno de impactos" animado (`assets/euro-terrain.js`, a partir de
 `/euromilhoes/draws.json`): cada chave atinge um mapa 50×50 (pares de números) e 12×12 (estrelas) com crateras de
 raio igual à distância mínima à chave anterior; dá para repetir a história, comparar com sorteios aleatórios e ver os
-recordes. As chaves não se atualizam sozinhas: use "Atualizar chaves" depois dos sorteios de terça e sexta.
+recordes. O terreno, os recordes, os "locais de aterragem" (chaves menos atingidas do que o acaso previa, por pesquisa
+exaustiva) e o teste da hipótese "zonas calmas saem mais" são calculados no backoffice; a página só anima. As chaves não se atualizam sozinhas: use "Atualizar chaves" depois dos sorteios de terça e sexta.
 
 ## Arrancar localmente
 

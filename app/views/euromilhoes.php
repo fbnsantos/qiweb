@@ -317,19 +317,41 @@ ksort($nums);
             This page is a statistics exercise, not betting advice. Play responsibly.</p>
     </section>
 
-    <section class="wrap-wide euro-sec" id="terrain" data-src="<?= EURO_PATH ?>/draws.json">
-        <h2><span>11</span> Impact terrain</h2>
+    <?php if ($tr = $r['terrain'] ?? null): $tn = $tr['nums']; $ts = $tr['stars'];
+        $hypN = $tn['hypothesis']; $hypS = $ts['hypothesis'];
+        $mapData = ['nums' => $tn['anomaly'], 'stars' => $ts['anomaly'], 'landing' => $tn['landing'][0]['nums'] ?? [], 'landing_stars' => $ts['landing'][0]['stars'] ?? []];
+        /** Histograma dos raios: barras = sorteios reais, linha = média de histórias aleatórias. */
+        $radChart = function (array $h, string $label): string {
+            $W = 480; $H = 150; $pad = 22; $n = count($h['real']);
+            $top = max(array_merge($h['real'], $h['random'])) * 1.1 ?: 1;
+            $bw = ($W - 8) / $n;
+            $svg = '<svg class="chart" viewBox="0 0 ' . $W . ' ' . $H . '" role="img" aria-label="' . e($label) . '">';
+            $pts = [];
+            foreach ($h['real'] as $i => $v) {
+                $bh = $v / $top * ($H - $pad - 6);
+                $svg .= '<rect class="bar" x="' . round(5 + $i * $bw, 1) . '" y="' . round($H - $pad - $bh, 1) . '" width="' . round($bw - 2, 1) . '" height="' . round(max($bh, 0.5), 1) . '"/>';
+                $pts[] = round(4 + $i * $bw + $bw / 2, 1) . ',' . round($H - $pad - $h['random'][$i] / $top * ($H - $pad - 6), 1);
+                if ($i % max(1, intdiv($n, 7)) === 0) {
+                    $svg .= '<text x="' . round(4 + $i * $bw + $bw / 2, 1) . '" y="' . ($H - 6) . '" text-anchor="middle">' . ($i * $h['bin']) . ($i === $n - 1 ? '+' : '') . '</text>';
+                }
+            }
+            return $svg . '<polyline class="ref" points="' . implode(' ', $pts) . '"/></svg>';
+        };
+        $hyper = fn(int $k, int $K, int $size) => euro_comb($size, $k) * euro_comb($K - $size, $size - $k) / euro_comb($K, $size);
+        ?>
+    <section class="wrap-wide euro-sec" id="terrain" data-src="<?= EURO_PATH ?>/draws.json" data-maps="<?= e(json_encode($mapData)) ?>">
+        <h2><span>11</span> Impact terrain — like the Moon</h2>
         <p class="muted">Every key is turned into points on a map. For the numbers, each ordered pair of balls (a, b) is a point on a 50×50
-            ground — 20 points per draw; for the stars, (s1, s2) on a 12×12 ground. Each draw strikes the ground at those points, and the
-            crater radius is the <strong>minimum distance between the current key and the previous one</strong>: keys that land close to the
-            last one leave pinpricks, keys that jump far away blast wide craters. Two decades of draws sculpt the landscape below.</p>
+            ground (20 points per draw). For the stars, (s1, s2) is a point on a 12×12 ground. Each draw strikes the ground at those points.
+            The crater radius is the <strong>minimum distance between the current key and the previous one</strong>: keys landing close
+            to the last one leave pinpricks, and keys that jump far away blast wide craters. Two decades of draws sculpt the landscape below.</p>
         <p class="terrain-status muted">Loading draws…</p>
         <div class="terrain-body" hidden>
             <div class="terrain-controls">
                 <button type="button" class="button terrain-play">▶ Replay</button>
                 <input type="range" class="terrain-slider" min="0" max="1" value="1" aria-label="Number of draws applied">
-                <label>Speed <select class="terrain-speed"><option value="1">1 draw/frame</option><option value="4" selected>4 draws/frame</option><option value="20">20 draws/frame</option></select></label>
-                <label>View <select class="terrain-view"><option value="relief">Relief</option><option value="hits">Hit count</option></select></label>
+                <label>Speed <select class="terrain-speed"><option value="1">1 draw/frame</option><option value="3" selected>3 draws/frame</option><option value="12">12 draws/frame</option></select></label>
+                <label>View <select class="terrain-view"><option value="relief">Relief</option><option value="hits">Hit count</option><option value="landing">Calm vs expected</option></select></label>
                 <label>History <select class="terrain-source"><option value="real">Real draws</option><option value="random">Random draws</option></select></label>
                 <button type="button" class="terrain-reroll" title="Generate another random history">↻ New random</button>
             </div>
@@ -337,25 +359,79 @@ ksort($nums);
             <div class="terrain-maps">
                 <figure>
                     <canvas data-map="nums" aria-label="Impact terrain of the numbers, 50 by 50"></canvas>
-                    <figcaption><strong>Numbers</strong> — x = first ball, y = second ball (mirrored across the diagonal, which no key can hit).</figcaption>
-                    <ul class="terrain-records" data-records="nums"></ul>
-                    <h3>Impact radius: real vs random</h3>
-                    <canvas class="terrain-hist" data-hist="nums" width="480" height="150" aria-label="Distribution of impact radii for numbers"></canvas>
-                    <p class="muted small">Bars: real draws · line: average of 30 random histories · <span data-mean="nums"></span></p>
+                    <figcaption><strong>Numbers</strong>: x = one ball, y = another (mirrored across the diagonal, which no key can hit).</figcaption>
                 </figure>
                 <figure>
                     <canvas data-map="stars" aria-label="Impact terrain of the stars, 12 by 12"></canvas>
-                    <figcaption><strong>Stars</strong> — x = one star, y = the other (since <?= $date($r['star_from']) ?>).</figcaption>
-                    <ul class="terrain-records" data-records="stars"></ul>
-                    <h3>Impact radius: real vs random</h3>
-                    <canvas class="terrain-hist" data-hist="stars" width="480" height="150" aria-label="Distribution of impact radii for stars"></canvas>
-                    <p class="muted small">Bars: real draws · line: average of 30 random histories · <span data-mean="stars"></span></p>
+                    <figcaption><strong>Stars</strong>: x = one star, y = the other (since <?= $date($r['star_from']) ?>).</figcaption>
                 </figure>
             </div>
-            <p class="muted">Try switching to <em>Random draws</em>: if the real machine had a memory — avoiding or repeating the previous
-                key — the real radii would drift away from the random line and the real landscape would look different from simulated ones.</p>
         </div>
+
+        <h3>Landing sites: the calmest ground</h3>
+        <p class="muted">The edges of the map always collect fewer craters (half of each crater falls outside), so raw depth would just point
+            at numbers 1, 2, 49 and 50. Calm is therefore measured <em>against the terrain expected by chance</em> (the average of 20 random
+            histories): a landing site is ground that was hit <em>less than it should have been</em>. The keys below are the best of all
+            2,118,760 combinations of five numbers, with at most three numbers in common between them.</p>
+        <div class="euro-grid">
+            <table class="euro-table">
+                <tr><th>Calmest keys</th><th>Calm score</th></tr>
+                <?php foreach ($tn['landing'] as $i => $k): ?>
+                    <tr><td class="balls"><?= implode('', array_map($ball, $k['nums'])) ?><?= isset($ts['landing'][$i]) ? implode('', array_map(fn($s) => $ball($s, true), $ts['landing'][$i]['stars'])) : '' ?></td>
+                        <td><?= $n($k['score'], 0) ?></td></tr>
+                <?php endforeach; ?>
+            </table>
+            <div>
+                <p><strong>Calmest numbers:</strong></p>
+                <p class="balls"><?php foreach (array_keys($tn['calm_numbers']) as $b) echo $ball((int) $b); ?></p>
+                <p><strong>Most bombarded numbers:</strong></p>
+                <p class="balls"><?php foreach (array_keys($tn['impacted_numbers']) as $b) echo $ball((int) $b); ?></p>
+                <p><strong>Calmest stars:</strong></p>
+                <p class="balls"><?php foreach (array_slice(array_keys($ts['calm_numbers']), 0, 5) as $b) echo $ball((int) $b, true); ?></p>
+            </div>
+        </div>
+
+        <h3>Does calm ground attract the next draw?</h3>
+        <p class="muted">The idea behind landing sites is that heavily bombarded ground becomes less likely. We tested it the honest way: before
+            each draw since <?= $date($hypN['from']) ?> (<?= $n($hypN['tested_draws']) ?> draws), using only the terrain that existed at the time, we
+            checked how calm the drawn pairs were and how many numbers the calmest key of that moment would have matched.</p>
+        <div class="euro-kpis">
+            <div class="card"><b><?= number_format($hypN['mean_calm_rank'] * 100, 1) ?>%</b><span>average calm percentile of drawn pairs
+                (chance: 50%) · p = <?= $pv($hypN['p']) ?></span></div>
+            <div class="card"><b><?= number_format($hypN['mean_match'], 3) ?></b><span>numbers matched per draw by the calmest key
+                (chance: <?= $hypN['expected_match'] ?>) · z = <?= $hypN['match_z'] ?></span></div>
+            <div class="card"><b><?= number_format($hypS['mean_match'], 3) ?></b><span>stars matched per draw by the calmest star pair
+                (chance: <?= number_format($hypS['expected_match'], 3) ?>) · z = <?= $hypS['match_z'] ?></span></div>
+        </div>
+        <table class="euro-table">
+            <tr><th>Numbers matched by the calmest key</th><?php foreach ($hypN['matches'] as $k => $c): ?><th><?= $k ?></th><?php endforeach; ?></tr>
+            <tr><td>Real backtest</td><?php foreach ($hypN['matches'] as $c): ?><td><?= $c ?></td><?php endforeach; ?></tr>
+            <tr><td>Expected by chance</td><?php foreach ($hypN['matches'] as $k => $c): ?><td><?= $n($hyper($k, EURO_NUMS, EURO_PICK) * $hypN['tested_draws'], 1) ?></td><?php endforeach; ?></tr>
+        </table>
+        <p><?= abs($hypN['z']) < 1.96 && abs($hypN['match_z']) < 1.96 && abs($hypS['z']) < 1.96
+                ? '<strong>Verdict: no.</strong> Drawn keys land on calm and bombarded ground exactly as often as chance predicts, and following the landing sites matches no more numbers than a random key. The balls have no memory of where they hit.'
+                : '<strong>Verdict: a deviation shows up</strong> in at least one measure. Check the bias table above: it only counts if it survives the multiple-testing correction.' ?></p>
+
+        <h3>Records</h3>
+        <div class="euro-grid">
+            <?php foreach (['nums' => 'Numbers', 'stars' => 'Stars'] as $kind => $label): $rec = $tr[$kind]['records']; $isStar = $kind === 'stars'; ?>
+                <div>
+                    <p><strong><?= $label ?></strong></p>
+                    <ul class="terrain-records">
+                        <li><b><?= $rec['mean_radius'] ?></b> average impact radius (random: <?= $tr[$kind]['hist']['random_mean'] ?>), median <?= $rec['median_radius'] ?></li>
+                        <li><b><?= $rec['direct_hits'] ?></b> direct hits (radius 0: the key repeated <?= $isStar ? 'both stars' : 'two numbers' ?> of the previous one)</li>
+                        <li><b><?= $rec['biggest']['r'] ?></b> biggest impact, <?= $date($rec['biggest']['date']) ?> <?= implode('', array_map(fn($b) => $ball($b, $isStar), $rec['biggest']['key'])) ?></li>
+                        <li><b><?= $rec['busiest']['hits'] ?></b> hits on the busiest point (<?= implode(', ', $rec['busiest']['point']) ?>)</li>
+                        <li>Deepest crater: (<?= implode(', ', $rec['deepest']['point']) ?>)</li>
+                    </ul>
+                    <?= $radChart($tr[$kind]['hist'], "Impact radius distribution, $label") ?>
+                    <p class="muted small">Impact radius: bars = real draws, line = random histories.</p>
+                </div>
+            <?php endforeach; ?>
+        </div>
+        <p class="note">Landing sites are a fun way to pick a key, nothing more: every key has the same 1 in 139,838,160 chance.</p>
     </section>
+    <?php endif; ?>
     <script src="/assets/euro-terrain.js?v=<?= filemtime(ROOT . '/assets/euro-terrain.js') ?>" defer></script>
     <div class="page-end"></div>
 </article>

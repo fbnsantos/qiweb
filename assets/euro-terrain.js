@@ -153,82 +153,58 @@
         }
     }
 
-    function drawImpact(ctx, f, step) {
-        if (!step) return;
-        const R = Math.max(step.r, 0.5) * f.s;
-        ctx.strokeStyle = VOLT;
+    /** Anéis dos impactos recentes: o mais recente a cheio, os anteriores a desvanecer. */
+    function drawImpacts(ctx, f, recent) {
+        recent.forEach((step, i) => {
+            const age = recent.length - 1 - i;
+            const R = Math.max(step.r, 0.5) * f.s;
+            ctx.globalAlpha = Math.max(0.12, 1 - age * 0.22);
+            ctx.strokeStyle = VOLT;
+            ctx.lineWidth = age ? 1.5 : 2.5;
+            for (const [x, y] of step.pts) {
+                ctx.beginPath();
+                ctx.arc((x - 0.5) * f.s, (y - 0.5) * f.s, R, 0, Math.PI * 2);
+                ctx.stroke();
+            }
+        });
+        ctx.globalAlpha = 1;
+    }
+
+    /** Vista "calmo vs esperado" (calculada no backoffice): verde = menos atingido do que o acaso, vermelho = mais. */
+    function drawLanding(ctx, f, anomaly, key) {
+        const { K, s, W } = f;
+        const max = Math.max(...anomaly.map(Math.abs)) || 1;
+        ctx.fillStyle = '#0b0f0e';
+        ctx.fillRect(0, 0, W, W);
+        for (let y = 0; y < K; y++) for (let x = 0; x < K; x++) {
+            if (x === y) continue;
+            const v = anomaly[y * K + x] / max;
+            ctx.fillStyle = v >= 0 ? `rgba(198,244,50,${Math.abs(v).toFixed(3)})` : `rgba(229,83,75,${Math.abs(v).toFixed(3)})`;
+            ctx.fillRect(x * s, y * s, s - (s > 6 ? 1 : 0), s - (s > 6 ? 1 : 0));
+        }
+        ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 2;
-        for (const [x, y] of step.pts) {
-            ctx.beginPath();
-            ctx.arc((x - 0.5) * f.s, (y - 0.5) * f.s, R, 0, Math.PI * 2);
-            ctx.stroke();
+        for (const a of key) for (const b of key) {
+            if (a === b) continue;
+            ctx.strokeRect((a - 1) * s + 1, (b - 1) * s + 1, s - 2, s - 2);
         }
     }
 
-    function drawHistogram(canvas, real, randomRuns, binW, maxR) {
-        const ctx = canvas.getContext('2d');
-        const W = canvas.width, H = canvas.height, pad = 22;
-        const nb = Math.ceil(maxR / binW) + 1;
-        const bin = (list) => {
-            const b = new Array(nb).fill(0);
-            for (const r of list) b[Math.min(nb - 1, Math.floor(r / binW + 1e-9))]++;
-            return b.map((v) => v / list.length);
-        };
-        const br = bin(real);
-        const bs = new Array(nb).fill(0);
-        for (const run of randomRuns) bin(run).forEach((v, i) => { bs[i] += v / randomRuns.length; });
-        const top = Math.max(...br, ...bs) * 1.1 || 1;
-        const bw = (W - 8) / nb;
-        ctx.clearRect(0, 0, W, H);
-        ctx.font = '10px ui-monospace, monospace';
-        ctx.fillStyle = MUTED;
-        br.forEach((v, i) => {
-            const bh = v / top * (H - pad - 6);
-            ctx.fillStyle = 'rgba(150,160,155,0.55)';
-            ctx.fillRect(4 + i * bw + 1, H - pad - bh, bw - 2, bh);
-            if (i % Math.ceil(nb / 8) === 0) {
-                ctx.fillStyle = MUTED;
-                ctx.textAlign = 'center';
-                ctx.fillText(String(+(i * binW).toFixed(1)), 4 + i * bw + bw / 2, H - 6);
-            }
-        });
-        ctx.strokeStyle = VOLT;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        bs.forEach((v, i) => {
-            const x = 4 + i * bw + bw / 2, y = H - pad - v / top * (H - pad - 6);
-            i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
-        });
-        ctx.stroke();
-        ctx.strokeStyle = LINE;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(0, H - pad + 0.5);
-        ctx.lineTo(W, H - pad + 0.5);
-        ctx.stroke();
+    function drawYear(ctx, f, text) {
+        if (!text) return;
+        const size = Math.round(f.W / 9);
+        ctx.font = `700 ${size}px ui-monospace, monospace`;
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'bottom';
+        ctx.fillStyle = 'rgba(0,0,0,0.45)';
+        ctx.fillText(text, f.W - 8 + 2, f.W - 6 + 2);
+        ctx.fillStyle = 'rgba(255,255,255,0.85)';
+        ctx.fillText(text, f.W - 8, f.W - 6);
     }
 
     const fmt = (v) => (Math.round(v * 100) / 100).toLocaleString('en');
     const ball = (v, star) => `<span class="ball${star ? ' star' : ''}">${v}</span>`;
     const dateText = (d) => new Date(d + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
-
-    function records(steps, field, star) {
-        const s = steps.slice(1);
-        if (!s.length) return '';
-        const big = s.reduce((a, b) => (b.r > a.r ? b : a));
-        const direct = s.filter((x) => x.r === 0).length;
-        const mean = s.reduce((a, b) => a + b.r, 0) / s.length;
-        let hotI = 0;
-        field.hits.forEach((v, i) => { if (v > field.hits[hotI]) hotI = i; });
-        let deep = 0;
-        field.h.forEach((v, i) => { if (v < field.h[deep]) deep = i; });
-        const dx = Math.floor((deep % field.W) / field.s) + 1, dy = Math.floor(deep / field.W / field.s) + 1;
-        return `<li><b>${fmt(mean)}</b> average impact radius</li>`
-            + `<li><b>${direct}</b> direct hits (radius 0: the key repeated ${star ? 'both stars' : 'a pair'} of the previous one)</li>`
-            + `<li><b>${fmt(big.r)}</b> biggest impact — ${dateText(big.date)} ${big.balls.map((b) => ball(b, star)).join('')}</li>`
-            + `<li><b>${field.hits[hotI]}</b> hits on the busiest point (${hotI % field.K + 1}, ${Math.floor(hotI / field.K) + 1})</li>`
-            + `<li>Deepest point of the terrain: (${dx}, ${dy})</li>`;
-    }
 
     async function init() {
         let data;
@@ -238,61 +214,42 @@
             $('.terrain-status').textContent = 'Could not load the draws.';
             return;
         }
+        const server = JSON.parse(root.dataset.maps || '{}');
         const real = data.draws.map((r) => ({ date: r[0], nums: r.slice(1, 6), stars: r.slice(6, 8) }));
         const starFrom = data.star_from;
 
         const maps = {
-            nums: { K: 50, scale: 8, cap: 99, binW: 0.5, maxR: 10, star: false },
-            stars: { K: 12, scale: 20, cap: 99, binW: 1, maxR: 9, star: true },
+            nums: { K: 50, scale: 8, star: false, anomaly: server.nums, key: server.landing || [] },
+            stars: { K: 12, scale: 20, star: true, anomaly: server.stars, key: server.landing_stars || [] },
         };
         for (const [key, m] of Object.entries(maps)) {
             m.canvas = $(`canvas[data-map="${key}"]`);
-            m.hist = $(`canvas[data-hist="${key}"]`);
-            m.rec = $(`[data-records="${key}"]`);
-            m.field = new Field(m.K, m.scale, m.cap);
+            m.field = new Field(m.K, m.scale, 99);
             m.canvas.width = m.canvas.height = m.field.W;
             m.ctx = m.canvas.getContext('2d');
             m.canvas.addEventListener('mousemove', (ev) => {
                 const b = m.canvas.getBoundingClientRect();
                 const x = Math.min(m.K, 1 + Math.floor((ev.clientX - b.left) / b.width * m.K));
                 const y = Math.min(m.K, 1 + Math.floor((ev.clientY - b.top) / b.height * m.K));
-                m.canvas.title = `(${x}, ${y}) — ${m.field.hits[(y - 1) * m.K + x - 1]} hits`;
+                const i = (y - 1) * m.K + x - 1;
+                const calm = m.anomaly ? ` · ${m.anomaly[i] >= 0 ? 'calmer' : 'more bombarded'} than chance` : '';
+                m.canvas.title = `(${x}, ${y}) — ${m.field.hits[i]} hits${calm}`;
             });
         }
 
-        // Fontes: histórico real e histórias aleatórias do mesmo tamanho (para comparar).
         const keysOf = (list) => ({
             nums: list.map((d) => ({ date: d.date, balls: d.nums })),
             stars: list.filter((d) => d.date >= starFrom).map((d) => ({ date: d.date, balls: d.stars })),
         });
-        const randomHistory = () => real.map((d) => ({ date: d.date, nums: pick(50, 5), stars: pick(12, 2) }));
         const sources = {};
         const setSource = (name) => {
-            const k = keysOf(name === 'real' ? real : randomHistory());
-            sources.nums = buildSteps(k.nums, maps.nums.cap);
-            sources.stars = buildSteps(k.stars, maps.stars.cap);
+            const list = name === 'real' ? real : real.map((d) => ({ date: d.date, nums: pick(50, 5), stars: pick(12, 2) }));
+            const k = keysOf(list);
+            sources.nums = buildSteps(k.nums, 99);
+            sources.stars = buildSteps(k.stars, 99);
             sources.name = name;
         };
         setSource('real');
-
-        // Histogramas: raios reais vs média de 30 histórias aleatórias.
-        const realK = keysOf(real);
-        const rnd = { nums: [], stars: [] };
-        for (let i = 0; i < 30; i++) {
-            const k = keysOf(randomHistory());
-            rnd.nums.push(buildSteps(k.nums, 99).slice(1).map((s) => s.r));
-            rnd.stars.push(buildSteps(k.stars, 99).slice(1).map((s) => s.r));
-        }
-        const realR = {
-            nums: buildSteps(realK.nums, 99).slice(1).map((s) => s.r),
-            stars: buildSteps(realK.stars, 99).slice(1).map((s) => s.r),
-        };
-        for (const [key, m] of Object.entries(maps)) {
-            drawHistogram(m.hist, realR[key], rnd[key], m.binW, m.maxR);
-            const meanReal = realR[key].reduce((a, b) => a + b, 0) / realR[key].length;
-            const meanRnd = rnd[key].flat().reduce((a, b) => a + b, 0) / rnd[key].flat().length;
-            $(`[data-mean="${key}"]`).textContent = `real mean ${fmt(meanReal)} · random mean ${fmt(meanRnd)}`;
-        }
 
         const slider = $('.terrain-slider');
         const view = $('.terrain-view');
@@ -309,22 +266,31 @@
             const date = last ? last.date : '';
             const starN = sources.stars.filter((s) => s.date <= date).length;
             const counts = { nums: n, stars: starN };
+            const landing = view.value === 'landing' && sources.name === 'real';
             for (const [key, m] of Object.entries(maps)) {
                 m.field.advanceTo(sources[key], counts[key]);
+                if (landing && m.anomaly) {
+                    drawLanding(m.ctx, m.field, m.anomaly, m.key);
+                    continue;
+                }
                 view.value === 'hits' ? drawHits(m.ctx, m.field) : drawRelief(m.ctx, m.field);
-                const step = sources[key][counts[key] - 1];
-                if (step && step.date === date) drawImpact(m.ctx, m.field, step);
+                const recent = sources[key].slice(Math.max(0, counts[key] - 5), counts[key]);
+                const lastStep = recent[recent.length - 1];
+                drawImpacts(m.ctx, m.field, lastStep && lastStep.date === date ? recent : []);
+                drawYear(m.ctx, m.field, timer && date ? date.slice(0, 4) : '');
+            }
+            if (landing) {
+                info.innerHTML = '<strong>Calm vs expected</strong> (all draws): green = hit less than chance predicts, red = more. '
+                    + 'Boxes mark the calmest key ' + maps.nums.key.map((b) => ball(b)).join('') + maps.stars.key.map((b) => ball(b, true)).join('');
+                return;
             }
             const starStep = sources.stars[starN - 1];
+            const starNow = starStep && starStep.date === date;
             info.innerHTML = last
                 ? `<strong>${sources.name === 'real' ? dateText(date) : 'Simulated draw ' + n}</strong> · draw ${n} of ${sources.nums.length} · `
-                + last.balls.map((b) => ball(b)).join('') + (starStep && starStep.date === date ? starStep.balls.map((b) => ball(b, true)).join('') : '')
-                + ` · impact radius <b>${fmt(last.r)}</b>` + (starStep && starStep.date === date ? ` / stars <b>${fmt(starStep.r)}</b>` : '')
+                + last.balls.map((b) => ball(b)).join('') + (starNow ? starStep.balls.map((b) => ball(b, true)).join('') : '')
+                + ` · impact radius <b>${fmt(last.r)}</b>` + (starNow ? ` / stars <b>${fmt(starStep.r)}</b>` : '')
                 : 'Flat terrain: no draws yet.';
-            if (n === sources.nums.length) {
-                maps.nums.rec.innerHTML = records(sources.nums, maps.nums.field, false);
-                maps.stars.rec.innerHTML = records(sources.stars, maps.stars.field, true);
-            }
         };
 
         let timer = null;
@@ -332,6 +298,7 @@
             cancelAnimationFrame(timer);
             timer = null;
             play.textContent = '▶ Replay';
+            render();
         };
         const tick = () => {
             const n = Math.min(+slider.max, +slider.value + +speed.value);
@@ -340,18 +307,18 @@
             if (n >= +slider.max) stop();
             else timer = requestAnimationFrame(tick);
         };
-        play.addEventListener('click', () => {
-            if (timer) return stop();
+        const start = () => {
+            if (view.value === 'landing') view.value = 'relief';
             if (+slider.value >= +slider.max) slider.value = '0';
             play.textContent = '❚❚ Pause';
             timer = requestAnimationFrame(tick);
-        });
-        slider.addEventListener('input', () => { stop(); render(); });
-        view.addEventListener('change', render);
+        };
+        play.addEventListener('click', () => (timer ? stop() : start()));
+        slider.addEventListener('input', () => { if (timer) stop(); else render(); });
+        view.addEventListener('change', () => { if (timer && view.value === 'landing') stop(); else render(); });
         source.addEventListener('change', () => {
-            stop();
+            if (timer) stop();
             setSource(source.value);
-            maps.nums.rec.innerHTML = maps.stars.rec.innerHTML = '<li class="muted">Records appear when the replay reaches the last draw.</li>';
             for (const m of Object.values(maps)) m.field.reset();
             render();
         });
@@ -361,10 +328,24 @@
         });
         $('.terrain-status').hidden = true;
         $('.terrain-body').hidden = false;
-        render();
+
+        // A animação arranca sozinha a primeira vez que os mapas ficam visíveis (salvo quem pediu menos movimento).
+        if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            render();
+        } else {
+            slider.value = '0';
+            render();
+            const seen = new IntersectionObserver((entries) => {
+                if (entries.some((e) => e.isIntersecting)) {
+                    seen.disconnect();
+                    if (!timer && +slider.value === 0) start();
+                }
+            }, { threshold: 0.4 });
+            seen.observe($('.terrain-maps'));
+        }
     }
 
-    // Só calcula quando a secção se aproxima do ecrã.
+    // Só carrega os sorteios quando a secção se aproxima do ecrã.
     const io = new IntersectionObserver((entries) => {
         if (entries.some((e) => e.isIntersecting)) {
             io.disconnect();

@@ -26,6 +26,13 @@ $busy = "this.querySelectorAll('button').forEach(b => { b.disabled = true; }); t
         <p><?= $sig === 0
                 ? '<strong class="ok-text">Nenhum enviesamento estatisticamente significativo</strong> em ' . count($r['tests']) . ' testes (Holm-Bonferroni, α = 0,05).'
                 : '<strong class="danger-text">' . $sig . ' teste(s) significativo(s)</strong> após correção de Holm-Bonferroni — veja a página pública.' ?></p>
+        <?php if (!empty($r['terrain'])): $tn = $r['terrain']['nums']; $ts = $r['terrain']['stars']; ?>
+            <p><strong>Terreno de impactos.</strong> Chave mais calma (menos atingida do que o acaso previa):
+                <?= implode(' · ', $tn['landing'][0]['nums'] ?? []) ?> + <?= implode(' · ', $ts['landing'][0]['stars'] ?? []) ?>.
+                Hipótese “zonas calmas saem mais”: percentil médio dos pares sorteados <?= number_format($tn['hypothesis']['mean_calm_rank'] * 100, 1, ',', ' ') ?> %
+                (acaso: 50 %, p = <?= number_format($tn['hypothesis']['p'], 3, ',', ' ') ?>); a chave mais calma acertaria
+                <?= number_format($tn['hypothesis']['mean_match'], 3, ',', ' ') ?> números por sorteio (acaso: 0,5).</p>
+        <?php endif; ?>
     </div>
 <?php endif; ?>
 
@@ -59,7 +66,7 @@ $busy = "this.querySelectorAll('button').forEach(b => { b.disabled = true; }); t
         </select>
     </label>
     <p class="hint">Cada história simula tantos sorteios como os reais. Mais simulações dão valores-p mais precisos mas demoram mais
-        (1 000 histórias levam cerca de 10 segundos).</p>
+        (com 1 000 histórias, a análise completa com o terreno leva cerca de 15–20 segundos).</p>
     <label>Fonte dos sorteios (JSON)
         <input type="url" name="euro_source_url" value="<?= e(setting('euro_source_url', EURO_SOURCE)) ?>">
     </label>
