@@ -66,7 +66,7 @@ $busy = "this.querySelectorAll('button').forEach(b => { b.disabled = true; }); t
         </select>
     </label>
     <p class="hint">Cada história simula tantos sorteios como os reais. Mais simulações dão valores-p mais precisos mas demoram mais
-        (com 1 000 histórias, a análise completa com o terreno leva cerca de 15–20 segundos).</p>
+        (com 1 000 histórias, a análise completa com o terreno leva cerca de 20–25 segundos).</p>
     <label>Fonte dos sorteios (JSON)
         <input type="url" name="euro_source_url" value="<?= e(setting('euro_source_url', EURO_SOURCE)) ?>">
     </label>

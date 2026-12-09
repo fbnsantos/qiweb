@@ -226,3 +226,5 @@ body.mce-content-body { max-width: 760px; margin: 0 auto; padding: 16px 22px !im
 .terrain-records li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 6px 0; border-bottom: 1px solid var(--line); }
 .terrain-records .ball { font-size: 0.72rem; }
 .terrain-hist { display: block; width: 100%; height: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+.keymap-maps { grid-template-columns: minmax(0, 2.2fr) minmax(0, 1fr); align-items: start; }
+@media (max-width: 760px) { .keymap-maps { grid-template-columns: 1fr; } }

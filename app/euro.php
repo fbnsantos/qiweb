@@ -553,6 +553,9 @@ function euro_analyze(int $sims = 1000): array
 
     // 9. Terreno de impactos e teste da hipótese "zonas calmas saem mais"
     $terrain = euro_terrain($draws, $starDraws);
+    // Mapa por número de ordem: 1456×1456 (blocos de 28 = grelha 52×52) e 9×9 nas estrelas.
+    $terrain['rank_nums'] = euro_rank_terrain($draws, 'nums', EURO_NUMS, EURO_PICK, 28, 8);
+    $terrain['rank_stars'] = euro_rank_terrain($starDraws, 'stars', EURO_STARS, 2, 1, 20);
 
     // 10. Bateria de testes com correção de Holm-Bonferroni
     $two = fn(string $k) => min(1.0, 2 * min($mc[$k]['p_upper'], $mc[$k]['p_lower']));
@@ -570,6 +573,8 @@ function euro_analyze(int $sims = 1000): array
         ['id' => 'max_count', 'name' => 'Hottest number vs Monte Carlo', 'stat' => $obs['max_count'], 'p' => $mc['max_count']['p_upper']],
         ['id' => 'terrain_nums', 'name' => 'Impact terrain: drawn pairs land in calm zones (numbers)', 'stat' => $terrain['nums']['hypothesis']['z'], 'p' => $terrain['nums']['hypothesis']['p']],
         ['id' => 'terrain_stars', 'name' => 'Impact terrain: drawn stars land in calm zones', 'stat' => $terrain['stars']['hypothesis']['z'], 'p' => $terrain['stars']['hypothesis']['p']],
+        ['id' => 'rank_nums', 'name' => 'Key-number map: drawn keys land in calm zones (numbers)', 'stat' => $terrain['rank_nums']['hypothesis']['z'], 'p' => $terrain['rank_nums']['hypothesis']['p']],
+        ['id' => 'rank_stars', 'name' => 'Key-number map: drawn star pairs land in calm zones', 'stat' => $terrain['rank_stars']['hypothesis']['z'], 'p' => $terrain['rank_stars']['hypothesis']['p']],
         ['id' => 'min_count', 'name' => 'Coldest number vs Monte Carlo', 'stat' => $obs['min_count'], 'p' => $mc['min_count']['p_lower']],
     ];
     $order = array_keys($tests);
@@ -1095,4 +1100,257 @@ function euro_terrain(array $draws, array $starDraws): array
         }
     }
     return $out;
+}
+
+/* ---------- Mapa por número de ordem da chave ---------- */
+
+/*
+ * Cada chave recebe o seu número de ordem lexicográfico (1-2-3-4-5 → 0, …, 46-47-48-49-50 → 2 118 759; nas estrelas
+ * 1-2 → 0, …, 11-12 → 65) e é colocada linha a linha num quadrado de lado ⌈√total⌉: 1456×1456 nos números
+ * (1455² = 2 117 025 não chega) e 9×9 nas estrelas. Cada sorteio é um ponto; o raio da cratera é a distância
+ * ao ponto da chave anterior. O terreno é calculado em blocos (block × block píxeis) para caber no tempo da análise.
+ */
+
+function euro_key_rank(array $key, int $n): int
+{
+    $k = count($key);
+    $rank = 0;
+    $prev = 0;
+    foreach (array_values($key) as $i => $a) {
+        for ($v = $prev + 1; $v < $a; $v++) {
+            $rank += (int) euro_comb($n - $v, $k - $i - 1);
+        }
+        $prev = $a;
+    }
+    return $rank;
+}
+
+function euro_key_unrank(int $rank, int $n, int $k): array
+{
+    $key = [];
+    $v = 1;
+    for ($i = 0; $i < $k; $i++) {
+        while (($c = (int) euro_comb($n - $v, $k - $i - 1)) <= $rank) {
+            $rank -= $c;
+            $v++;
+        }
+        $key[] = $v++;
+    }
+    return $key;
+}
+
+/** Cratera num terreno de G×G células (centro e raio já em unidades de célula). */
+function euro_crater_grid(array &$h, int $G, float $gx, float $gy, float $R): void
+{
+    $depth = $R * EURO_CRATER_DEPTH;
+    $outer = $R * EURO_CRATER_RIM;
+    $x0 = max(0, (int) floor($gx - $outer));
+    $x1 = min($G - 1, (int) ceil($gx + $outer));
+    $y0 = max(0, (int) floor($gy - $outer));
+    $y1 = min($G - 1, (int) ceil($gy + $outer));
+    for ($j = $y0; $j <= $y1; $j++) {
+        $dy2 = ($j + 0.5 - $gy) ** 2;
+        for ($i = $x0; $i <= $x1; $i++) {
+            $d = sqrt(($i + 0.5 - $gx) ** 2 + $dy2);
+            if ($d < $R) {
+                $h[$j * $G + $i] -= $depth * (1 - ($d / $R) ** 2);
+            } elseif ($d < $outer) {
+                $h[$j * $G + $i] += $depth * 0.25 * (1 - ($d - $R) / ($outer - $R)) ** 2;
+            }
+        }
+    }
+}
+
+function euro_rank_terrain(array $list, string $kind, int $n, int $k, int $block, int $expSims): array
+{
+    $total = (int) euro_comb($n, $k);
+    $side = (int) ceil(sqrt($total));
+    $G = (int) ceil($side / $block);
+    $keys = array_column($list, $kind);
+    $N = count($keys);
+    $xy = fn(int $rank) => [$rank % $side, intdiv($rank, $side)];
+    $radiiOf = function (array $pts): array {
+        $r = [1.0];
+        for ($t = 1; $t < count($pts); $t++) {
+            $r[] = hypot($pts[$t][0] - $pts[$t - 1][0], $pts[$t][1] - $pts[$t - 1][1]);
+        }
+        return $r;
+    };
+    $dig = function (array &$h, array $p, float $r) use ($G, $block): void {
+        euro_crater_grid($h, $G, ($p[0] + 0.5) / $block, ($p[1] + 0.5) / $block, max($r, 0.5) / $block);
+    };
+    $cell = fn(array $p) => intdiv($p[1], $block) * $G + intdiv($p[0], $block);
+    // Células com pelo menos uma chave (o fim da última linha fica vazio).
+    $valid = [];
+    for ($j = 0; $j < $G; $j++) {
+        for ($i = 0; $i < $G; $i++) {
+            if ($j * $block * $side + $i * $block < $total) {
+                $valid[] = $j * $G + $i;
+            }
+        }
+    }
+
+    // Terreno esperado ao acaso (média de histórias aleatórias) e raios aleatórios para o histograma.
+    $exp = array_fill(0, $G * $G, 0.0);
+    $rnd = [];
+    for ($s = 0; $s < $expSims; $s++) {
+        $pts = [];
+        for ($t = 0; $t < $N; $t++) {
+            $pts[] = $xy(mt_rand(0, $total - 1));
+        }
+        $radii = $radiiOf($pts);
+        foreach ($pts as $t => $p) {
+            $dig($exp, $p, $radii[$t]);
+        }
+        array_push($rnd, ...array_slice($radii, 1));
+    }
+    $exp = array_map(fn($v) => $v / $expSims, $exp);
+    $sumExp = array_sum($exp) ?: -1.0;
+
+    $ranks = array_map(fn($key) => euro_key_rank($key, $n), $keys);
+    $pts = array_map($xy, $ranks);
+    $radii = $radiiOf($pts);
+    $h = array_fill(0, $G * $G, 0.0);
+    $hits = array_fill(0, $G * $G, 0);
+    $calm = [];
+    $matches = array_fill(0, $k + 1, 0);
+    $centerKey = function (int $c) use ($G, $block, $side, $total, $n, $k): array {
+        $px = min($side - 1, ($c % $G) * $block + intdiv($block, 2));
+        $py = min($side - 1, intdiv($c, $G) * $block + intdiv($block, 2));
+        $rank = $py * $side + $px;
+        if ($rank >= $total) {
+            $rank = intdiv($c, $G) * $block * $side + ($c % $G) * $block;
+        }
+        return [euro_key_unrank($rank, $n, $k), $rank];
+    };
+    for ($t = 0; $t < $N; $t++) {
+        if ($t >= EURO_TERRAIN_WARMUP) {
+            $f = array_sum($h) / $sumExp;
+            $vals = [];
+            $bestC = $valid[0];
+            $best = -INF;
+            foreach ($valid as $c) {
+                $v = $h[$c] - $exp[$c] * $f;
+                $vals[] = $v;
+                if ($v > $best) {
+                    $best = $v;
+                    $bestC = $c;
+                }
+            }
+            sort($vals);
+            $c = $cell($pts[$t]);
+            $calm[] = euro_calm_rank($vals, $h[$c] - $exp[$c] * $f);
+            $matches[count(array_intersect($centerKey($bestC)[0], $keys[$t]))]++;
+        }
+        $hits[$cell($pts[$t])]++;
+        $dig($h, $pts[$t], $radii[$t]);
+    }
+
+    $f = array_sum($h) / $sumExp;
+    $an = [];
+    foreach ($h as $c => $v) {
+        $an[$c] = $v - $exp[$c] * $f;
+    }
+    $validSet = array_flip($valid);
+    $byCalm = $valid;
+    usort($byCalm, fn($a, $b) => $an[$b] <=> $an[$a]);
+    // Locais de aterragem: as células mais calmas, afastadas pelo menos 3 células umas das outras.
+    $landing = [];
+    foreach ($byCalm as $c) {
+        foreach ($landing as $l) {
+            if (max(abs($l['cell'][0] - 1 - $c % $G), abs($l['cell'][1] - 1 - intdiv($c, $G))) < 3 && $block > 1) {
+                continue 2;
+            }
+        }
+        [$key, $rank] = $centerKey($c);
+        $landing[] = [$kind => $key, 'rank' => $rank, 'cell' => [$c % $G + 1, intdiv($c, $G) + 1], 'score' => round($an[$c], 2)];
+        if (count($landing) >= 5) {
+            break;
+        }
+    }
+
+    $nr = count($calm);
+    $meanRank = $nr ? array_sum($calm) / $nr : 0.5;
+    $z = $nr ? ($meanRank - 0.5) / sqrt(1 / 12 / $nr) : 0.0;
+    $played = array_sum($matches);
+    $varMatch = $k * ($k / $n) * (1 - $k / $n) * ($n - $k) / ($n - 1);
+    $meanMatch = $played ? array_sum(array_map(fn($m, $c) => $m * $c, array_keys($matches), $matches)) / $played : 0.0;
+    $tail = array_slice($radii, 1, null, true);
+    $bigT = $tail ? array_search(max($tail), $tail, true) : 0;
+    $busy = array_search(max($hits), $hits, true);
+    $deepVal = INF;
+    $deep = 0;
+    foreach ($valid as $c) {
+        if ($h[$c] < $deepVal) {
+            $deepVal = $h[$c];
+            $deep = $c;
+        }
+    }
+    $sortedTail = array_values($tail);
+    sort($sortedTail);
+    $binW = $block > 1 ? 100.0 : 1.0;
+    $bins = (int) ceil($side * M_SQRT2 / $binW) + 1;
+
+    return [
+        'total' => $total, 'side' => $side, 'block' => $block, 'grid' => $G, 'draws' => $N,
+        'last_rank' => end($ranks),
+        'anomaly' => array_map(fn($c) => isset($validSet[$c]) ? round($an[$c], 1) : null, range(0, $G * $G - 1)),
+        'records' => [
+            'mean_radius' => round(array_sum($tail) / max(1, count($tail)), 2),
+            'median_radius' => round($sortedTail[intdiv(count($sortedTail), 2)] ?? 0, 2),
+            'direct_hits' => count(array_filter($tail, fn($r) => $r == 0)),
+            'biggest' => ['r' => round($radii[$bigT] ?? 0, 1), 'date' => $list[$bigT]['date'] ?? '', 'key' => $keys[$bigT] ?? []],
+            'busiest' => ['point' => [$busy % $G + 1, intdiv($busy, $G) + 1], 'hits' => $hits[$busy]],
+            'deepest' => ['point' => [$deep % $G + 1, intdiv($deep, $G) + 1], 'depth' => round(-$deepVal, 1)],
+        ],
+        'hist' => ['bin' => $binW, 'real' => euro_radius_hist($tail, $binW, $bins), 'random' => euro_radius_hist($rnd, $binW, $bins),
+            'random_mean' => round(array_sum($rnd) / max(1, count($rnd)), 2)],
+        'landing' => $landing,
+        'hypothesis' => [
+            'from' => $list[min(EURO_TERRAIN_WARMUP, $N - 1)]['date'] ?? '',
+            'tested_draws' => $played, 'mean_calm_rank' => round($meanRank, 4), 'z' => round($z, 3), 'p' => euro_z_p($z),
+            'matches' => $matches, 'mean_match' => round($meanMatch, 4), 'expected_match' => round($k * $k / $n, 4),
+            'match_z' => $played ? round(($meanMatch - $k * $k / $n) / sqrt($varMatch / $played), 3) : 0.0,
+        ],
+    ];
+}
+
+/** Mapas calculados na análise (calma vs esperado e locais de aterragem) para as vistas da página. */
+function euro_maps_json(): void
+{
+    $r = euro_public() ? euro_result() : null;
+    if (!$r || empty($r['terrain'])) {
+        not_found();
+        return;
+    }
+    $t = $r['terrain'];
+    $pairsOf = function (array $key): array {
+        $out = [];
+        foreach ($key as $a) {
+            foreach ($key as $b) {
+                if ($a !== $b) {
+                    $out[] = [$a, $b];
+                }
+            }
+        }
+        return $out;
+    };
+    $maps = [
+        'nums' => ['grid' => EURO_NUMS, 'anomaly' => $t['nums']['anomaly'], 'marks' => $pairsOf($t['nums']['landing'][0]['nums'] ?? []),
+            'key' => $t['nums']['landing'][0]['nums'] ?? []],
+        'stars' => ['grid' => EURO_STARS, 'anomaly' => $t['stars']['anomaly'], 'marks' => $pairsOf($t['stars']['landing'][0]['stars'] ?? []),
+            'key' => $t['stars']['landing'][0]['stars'] ?? []],
+    ];
+    foreach (['rank_nums' => ['rnums', 'nums'], 'rank_stars' => ['rstars', 'stars']] as $src => [$name, $kind]) {
+        if (isset($t[$src])) {
+            $m = $t[$src];
+            $maps[$name] = ['grid' => $m['grid'], 'anomaly' => $m['anomaly'], 'marks' => array_column($m['landing'], 'cell'),
+                'key' => $m['landing'][0][$kind] ?? []];
+        }
+    }
+    $body = json_encode(['generated_at' => $r['generated_at'], 'maps' => $maps]);
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: public, max-age=3600');
+    header('X-Robots-Tag: noindex');
+    echo $body;
 }

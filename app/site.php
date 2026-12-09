@@ -32,6 +32,9 @@ function route_site(string $path): void
         case EURO_PATH . "/draws.json":
             euro_draws_json();
             return;
+        case EURO_PATH . "/maps.json":
+            euro_maps_json();
+            return;
         case '/logo.png':
             serve_logo();
             return;

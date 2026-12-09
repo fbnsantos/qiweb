@@ -53,7 +53,9 @@ Holm-Bonferroni. No fim, um "terreno de impactos" animado (`assets/euro-terrain.
 `/euromilhoes/draws.json`): cada chave atinge um mapa 50×50 (pares de números) e 12×12 (estrelas) com crateras de
 raio igual à distância mínima à chave anterior; dá para repetir a história, comparar com sorteios aleatórios e ver os
 recordes. O terreno, os recordes, os "locais de aterragem" (chaves menos atingidas do que o acaso previa, por pesquisa
-exaustiva) e o teste da hipótese "zonas calmas saem mais" são calculados no backoffice; a página só anima. As chaves não se atualizam sozinhas: use "Atualizar chaves" depois dos sorteios de terça e sexta.
+exaustiva) e o teste da hipótese "zonas calmas saem mais" são calculados no backoffice; a página só anima.
+Há um segundo mapa, por número de ordem da chave (1-2-3-4-5 = 0 … 46-47-48-49-50 = 2 118 759, linha a linha num
+quadrado de 1456×1456; estrelas: 66 pares num 9×9), com a mesma análise (terreno em blocos de 28×28 no servidor). As chaves não se atualizam sozinhas: use "Atualizar chaves" depois dos sorteios de terça e sexta.
 
 ## Arrancar localmente
 
