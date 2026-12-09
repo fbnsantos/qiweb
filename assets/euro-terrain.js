@@ -314,6 +314,105 @@
     const ball = (v, star) => `<span class="ball${star ? ' star' : ''}">${v}</span>`;
     const dateText = (d) => new Date(d + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 
+    /* ---------- Caixa de informação ao passar o rato ---------- */
+
+    const pct = (p) => (p >= 0.01 ? (p * 100).toFixed(2) : (p * 100).toPrecision(3)) + '%';
+    const oneIn = (p) => '1 in ' + (1 / p).toLocaleString('en', { maximumFractionDigits: 1 });
+    const CALM = [[0.8, 'very calm'], [0.6, 'calm'], [0.4, 'average'], [0.2, 'bombarded'], [0, 'heavily bombarded']];
+
+    /** Percentil de calma de uma célula no mapa final do backoffice (fração do mapa mais atingida do que ela). */
+    function calmOf(m, x, y) {
+        const map = m.server;
+        if (!map) return null;
+        const G = map.grid, block = m.type.K / G;
+        const v = map.anomaly[Math.floor((y - 1) / block) * G + Math.floor((x - 1) / block)];
+        if (v === null || v === undefined) return null;
+        m.calmSorted ??= map.anomaly.filter((a) => a !== null).sort((a, b) => a - b);
+        const s = m.calmSorted;
+        let lo = 0, hi = s.length;
+        while (lo < hi) { const mid = (lo + hi) >> 1; s[mid] < v ? (lo = mid + 1) : (hi = mid); }
+        const p = lo / s.length;
+        return { p, label: CALM.find(([t]) => p >= t)[1] };
+    }
+
+    /** Chave mais calma que contém o par (a, b): junta, um a um, o número que menos impacto acrescenta. */
+    function calmestWith(m, a, b) {
+        const map = m.server;
+        if (!map) return null;
+        const K = m.type.K, an = map.anomaly;
+        const key = [a, b];
+        while (key.length < 5) {
+            let best = -Infinity, pickN = 0;
+            for (let c = 1; c <= K; c++) {
+                if (key.includes(c)) continue;
+                let s = 0;
+                for (const k of key) s += an[(c - 1) * K + k - 1];
+                if (s > best) { best = s; pickN = c; }
+            }
+            key.push(pickN);
+        }
+        return key.sort((p, q) => p - q);
+    }
+
+    function hoverInfo(m, x, y) {
+        const t = m.type;
+        const n = m.field.count;
+        const hits = m.field.hits[(y - 1) * t.K + x - 1];
+        const row = (label, value) => `<div><span>${label}</span><b>${value}</b></div>`;
+        let title, p, extra = '';
+        if (t.kind === 'rank') {
+            const rank = (y - 1) * t.K + x - 1;
+            if (rank >= t.total) return '<p class="tip-title">No key here</p><p class="tip-note">The square has more cells than keys.</p>';
+            title = unrank(rank, t.n, t.k).map((b) => ball(b, t.star)).join('');
+            p = 1 / t.total;
+            extra = row('Key number', '#' + rank.toLocaleString('en'));
+            if (!t.star) extra += row('Full key with 2 stars', oneIn(1 / 139838160));
+        } else {
+            if (x === y) return `<p class="tip-title">${ball(x, t.star)}${ball(y, t.star)}</p><p class="tip-note">No key can repeat a ${t.star ? 'star' : 'number'}: this diagonal is never hit.</p>`;
+            const [a, b] = x < y ? [x, y] : [y, x];
+            title = ball(a, t.star) + ball(b, t.star);
+            p = t.star ? 1 / 66 : comb(48, 3) / comb(50, 5); // par de números: 1 em 122,5 sorteios
+            const best = t.star ? null : calmestWith(m, a, b);
+            if (best) extra = row('Calmest key with this pair', best.map((v) => ball(v)).join(''));
+        }
+        const calm = calmOf(m, x, y);
+        const what = t.kind === 'rank' ? (t.star ? 'this star pair' : 'this exact key') : (t.star ? 'this star pair' : 'both numbers together');
+        return `<p class="tip-title">${title}</p>`
+            + row(`Chance per draw of ${what}`, `${oneIn(p)} <small>(${pct(p)})</small>`)
+            + row(`Drawn in ${n.toLocaleString('en')} draws`, `${hits}× <small>(expected ${n * p > 0 && n * p < 0.1 ? (n * p).toPrecision(2) : fmt(n * p)})</small>`)
+            + extra
+            + (calm ? row('Terrain', `${calm.label} <small>(calmer than ${Math.round(calm.p * 100)}% of the map)</small>`) : '')
+            + '<p class="tip-note">Every key has the same chance: calm ground does not change the odds (tested above).</p>';
+    }
+
+    function attachTip(m) {
+        const fig = m.canvas.closest('figure');
+        const tip = document.createElement('div');
+        tip.className = 'terrain-tip';
+        tip.hidden = true;
+        fig.appendChild(tip);
+        const show = (ev) => {
+            const t = m.type;
+            const b = m.canvas.getBoundingClientRect();
+            const x = Math.min(t.K, Math.max(1, 1 + Math.floor((ev.clientX - b.left) / b.width * t.K)));
+            const y = Math.min(t.K, Math.max(1, 1 + Math.floor((ev.clientY - b.top) / b.height * t.K)));
+            if (x !== m.tipX || y !== m.tipY || m.tipCount !== m.field.count) {
+                tip.innerHTML = hoverInfo(m, x, y);
+                Object.assign(m, { tipX: x, tipY: y, tipCount: m.field.count });
+            }
+            tip.hidden = false;
+            const f = fig.getBoundingClientRect();
+            let left = ev.clientX - f.left + 14, top = ev.clientY - f.top + 14;
+            if (left + tip.offsetWidth > f.width) left = Math.max(0, ev.clientX - f.left - tip.offsetWidth - 14);
+            if (top + tip.offsetHeight > b.bottom - f.top) top = Math.max(0, ev.clientY - f.top - tip.offsetHeight - 14);
+            tip.style.left = left + 'px';
+            tip.style.top = top + 'px';
+        };
+        m.canvas.addEventListener('pointermove', show);
+        m.canvas.addEventListener('pointerdown', show);
+        m.canvas.addEventListener('pointerleave', () => { tip.hidden = true; });
+    }
+
     /* ---------- Secções ---------- */
 
     let loading = null;
@@ -342,20 +441,7 @@
             m.off = document.createElement('canvas');
             m.off.width = m.off.height = type.W;
             m.offCtx = m.off.getContext('2d');
-            canvas.addEventListener('mousemove', (ev) => {
-                const b = canvas.getBoundingClientRect();
-                const x = Math.min(type.K, 1 + Math.floor((ev.clientX - b.left) / b.width * type.K));
-                const y = Math.min(type.K, 1 + Math.floor((ev.clientY - b.top) / b.height * type.K));
-                const hits = m.field.hits[(y - 1) * type.K + x - 1];
-                if (type.kind === 'rank') {
-                    const rank = (y - 1) * type.K + x - 1;
-                    canvas.title = rank < type.total
-                        ? `Key #${rank.toLocaleString('en')}: ${unrank(rank, type.n, type.k).join(' ')} — drawn ${hits}×`
-                        : 'No key here (the square has more cells than keys)';
-                } else {
-                    canvas.title = `(${x}, ${y}) — ${hits} hits`;
-                }
-            });
+            attachTip(m);
             return m;
         });
 
