@@ -101,7 +101,7 @@ ksort($nums);
     <nav class="wrap-wide euro-toc" aria-label="Sections">
         <a href="#frequency">Frequency</a><a href="#correlation">Correlations</a><a href="#pairs">Pairs &amp; trios</a>
         <a href="#gaps">Gaps</a><a href="#repeats">Repeats</a><a href="#entropy">Entropy</a><a href="#chi2">χ² uniformity</a>
-        <a href="#autocorr">Autocorrelation</a><a href="#montecarlo">Monte Carlo</a><a href="#bias">Bias</a><a href="#terrain">Impact terrain</a><a href="#keymap">Key map</a>
+        <a href="#autocorr">Autocorrelation</a><a href="#montecarlo">Monte Carlo</a><a href="#bias">Bias</a><a href="#terrain">Impact terrain</a><a href="#keymap">Key map</a><a href="#ml">Machine learning</a>
     </nav>
 
     <section class="wrap-wide euro-sec" id="frequency">
@@ -507,6 +507,75 @@ ksort($nums);
         </div>
     </section>
     <?php endif; ?>
+    <?php endif; ?>
+    <?php if (!empty($r['ml'])): $hk = $r['ml']['hawkes']; $lg = $r['ml']['logit']; $sgn = fn(float $v, int $d = 4) => ($v > 0 ? '+' : ($v < 0 ? '−' : '')) . number_format(abs($v), $d); ?>
+    <section class="wrap-wide euro-sec" id="ml">
+        <h2><span>13</span> Machine learning: can a model predict the next impact?</h2>
+        <p class="muted">Two models try to learn from the impacts. Each one is trained only on the draws from
+            <?= $date($hk['train'][0]) ?> to <?= $date($hk['train'][1]) ?> (<?= $n($hk['train'][2]) ?> draws). It is then judged on the
+            <?= $n($hk['test'][2]) ?> later draws it has never seen (<?= $date($hk['test'][0]) ?> → <?= $date($hk['test'][1]) ?>), one at a time,
+            always predicting before the draw. The score is how many <em>bits</em> of information per draw the model gains over pure
+            chance: a positive number means it predicts better than chance.</p>
+        <table class="euro-table">
+            <tr><th>Model</th><th>Gain per draw (unseen draws)</th><th>p-value</th><th>Practical result</th><th>Chance</th></tr>
+            <tr><td><strong>Impact model (Hawkes)</strong>: next zone of the key map</td><td><?= $sgn($hk['gain_bits'], 5) ?> bits</td><td><?= $pv($hk['p']) ?></td>
+                <td><?= $hk['hits'] ?> zones guessed right</td><td><?= $hk['expected_hits'] ?></td></tr>
+            <tr><td></td><td></td><td></td><td><?= number_format($hk['mean_match'], 3) ?> numbers matched per draw</td><td><?= $hk['expected_match'] ?></td></tr>
+            <tr><td><strong>Logistic regression</strong>: probability of each number</td><td><?= $sgn($lg['gain_bits'], 5) ?> bits</td><td><?= $pv($lg['p']) ?></td>
+                <td><?= number_format($lg['mean_match'], 3) ?> numbers matched per draw (top 5)</td><td><?= $lg['expected_match'] ?></td></tr>
+        </table>
+        <p><?= ($hk['gain_bits'] > 0 && $hk['p'] < 0.05) || ($lg['gain_bits'] > 0 && $lg['p'] < 0.05)
+                ? '<strong>Verdict: a model beats chance</strong> on unseen draws. Check the bias table: it only counts if it survives the multiple-testing correction.'
+                : '<strong>Verdict: no model beats chance.</strong> On draws they had not seen, both models do no better than assuming every zone and every number is equally likely.' ?></p>
+
+        <div class="euro-grid">
+            <div>
+                <h3>Impact model (Hawkes process)</h3>
+                <p class="muted">The key map is cut into <?= $hk['zones'] ?>×<?= $hk['zones'] ?> zones of about <?= round($hk['zone_size']) ?>×<?= round($hk['zone_size']) ?> keys.
+                    Each past impact leaves a trace that fades with distance (σ) and with time (τ, in draws), and α says what the trace does:
+                    α &gt; 0, hit ground attracts the next draw; α &lt; 0, it repels it (the “Moon” idea); α = 0, no memory.</p>
+                <ul class="terrain-records">
+                    <li>Chosen in training: <b>α = <?= $hk['params']['alpha'] ?></b>, σ = <?= $hk['params']['sigma'] ?> keys, τ = <?= $hk['params']['tau'] ?> draws</li>
+                    <li>Gain in training: <b><?= $sgn($hk['train_gain_bits'], 2) ?> bits</b> over <?= $n($hk['train'][2]) ?> draws. On unseen draws: <b><?= $sgn($hk['gain_bits'] * $hk['test'][2], 2) ?> bits</b> over <?= $n($hk['test'][2]) ?> draws.</li>
+                </ul>
+                <p class="muted small">A model that looks good in training and fails on new data has learned noise. This is called overfitting.</p>
+                <p><strong>Next draw, according to the model</strong> (zone probability vs chance):</p>
+                <?php $Z = $hk['zones']; ?>
+                <svg class="ml-grid" viewBox="0 0 <?= $Z * 40 ?> <?= $Z * 40 ?>" role="img" aria-label="Predicted probability of each key-map zone for the next draw">
+                    <?php foreach ($hk['next'] as $z => $p): $rt = $p / $hk['base'][$z] - 1; ?>
+                        <rect x="<?= ($z % $Z) * 40 ?>" y="<?= intdiv($z, $Z) * 40 ?>" width="39" height="39" class="<?= $rt >= 0 ? 'pos' : 'neg' ?>"
+                              fill-opacity="<?= round(min(1, 0.08 + abs($rt) * 8), 2) ?>"><title>Zone (<?= $z % $Z + 1 ?>, <?= intdiv($z, $Z) + 1 ?>): <?= round($p * 100, 3) ?>% vs <?= round($hk['base'][$z] * 100, 3) ?>% by chance</title></rect>
+                        <text x="<?= ($z % $Z) * 40 + 20 ?>" y="<?= intdiv($z, $Z) * 40 + 24 ?>" text-anchor="middle"><?= ($rt >= 0 ? '+' : '−') . round(abs($rt) * 100) ?>%</text>
+                    <?php endforeach; ?>
+                </svg>
+                <table class="euro-table">
+                    <tr><th>Favourite zones</th><th>vs chance</th><th>Key at the centre</th></tr>
+                    <?php foreach ($hk['next_top'] as $tz): ?>
+                        <tr><td>(<?= implode(', ', $tz['zone']) ?>)</td><td><?= $sgn(($tz['ratio'] - 1) * 100, 1) ?>%</td>
+                            <td class="balls"><?= implode('', array_map($ball, $tz['key'])) ?></td></tr>
+                    <?php endforeach; ?>
+                </table>
+            </div>
+            <div>
+                <h3>Logistic regression</h3>
+                <p class="muted">For every number before every draw, five facts from the past are used to estimate the chance that it comes out.
+                    A coefficient far from zero (|z| &gt; 2) would mean that fact matters.</p>
+                <table class="euro-table">
+                    <tr><th>Variable</th><th>Coefficient</th><th>z</th><th>p</th></tr>
+                    <?php foreach ($lg['coefs'] as $c): ?>
+                        <tr><td><?= e($c['name']) ?></td><td><?= $sgn($c['beta']) ?></td><td><?= $c['z'] ?></td><td><?= $pv($c['p']) ?></td></tr>
+                    <?php endforeach; ?>
+                </table>
+                <p><strong>Next draw, according to the model</strong>: every number between <?= number_format($lg['next_range'][0] * 100, 2) ?>% and
+                    <?= number_format($lg['next_range'][1] * 100, 2) ?>% (chance: 10%).</p>
+                <?= $barChart($lg['next'], 0.1, 0, $lg['next_top'], label: 'Predicted probability of each number for the next draw') ?>
+                <p>Model's favourites: <span class="balls" style="display:inline-flex"><?= implode('', array_map($ball, $lg['next_top'])) ?></span></p>
+            </div>
+        </div>
+        <p class="note">Why not a neural network? With only <?= $n($r['draws']) ?> draws and no real pattern, a large model memorises the past,
+            looks brilliant on it and fails on the future, like the Hawkes model above but worse. The honest test is always the same: predict draws
+            the model has never seen. So far, chance wins.</p>
+    </section>
     <?php endif; ?>
     <script src="/assets/euro-terrain.js?v=<?= filemtime(ROOT . '/assets/euro-terrain.js') ?>" defer></script>
     <div class="page-end"></div>

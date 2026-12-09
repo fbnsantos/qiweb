@@ -555,6 +555,8 @@ function euro_analyze(int $sims = 1000): array
     $terrain = euro_terrain($draws, $starDraws);
     // Mapa por número de ordem: 1456×1456 (blocos de 28 = grelha 52×52) e 9×9 nas estrelas.
     $terrain['rank_nums'] = euro_rank_terrain($draws, 'nums', EURO_NUMS, EURO_PICK, 28, 8);
+    // Modelos de machine learning, treinados no passado e avaliados em sorteios que não viram.
+    $ml = ['hawkes' => euro_ml_hawkes($draws), 'logit' => euro_ml_logit($draws)];
     $terrain['rank_stars'] = euro_rank_terrain($starDraws, 'stars', EURO_STARS, 2, 1, 20);
 
     // 10. Bateria de testes com correção de Holm-Bonferroni
@@ -575,6 +577,8 @@ function euro_analyze(int $sims = 1000): array
         ['id' => 'terrain_stars', 'name' => 'Impact terrain: drawn stars land in calm zones', 'stat' => $terrain['stars']['hypothesis']['z'], 'p' => $terrain['stars']['hypothesis']['p']],
         ['id' => 'rank_nums', 'name' => 'Key-number map: drawn keys land in calm zones (numbers)', 'stat' => $terrain['rank_nums']['hypothesis']['z'], 'p' => $terrain['rank_nums']['hypothesis']['p']],
         ['id' => 'rank_stars', 'name' => 'Key-number map: drawn star pairs land in calm zones', 'stat' => $terrain['rank_stars']['hypothesis']['z'], 'p' => $terrain['rank_stars']['hypothesis']['p']],
+        ['id' => 'ml_hawkes', 'name' => 'Machine learning: impact model (Hawkes) beats chance out of sample', 'stat' => $ml['hawkes']['z'], 'p' => $ml['hawkes']['p']],
+        ['id' => 'ml_logit', 'name' => 'Machine learning: logistic regression beats chance out of sample', 'stat' => $ml['logit']['z'], 'p' => $ml['logit']['p']],
         ['id' => 'min_count', 'name' => 'Coldest number vs Monte Carlo', 'stat' => $obs['min_count'], 'p' => $mc['min_count']['p_lower']],
     ];
     $order = array_keys($tests);
@@ -623,6 +627,7 @@ function euro_analyze(int $sims = 1000): array
         'montecarlo' => $mc,
         'tests' => $tests,
         'terrain' => $terrain,
+        'ml' => $ml,
         'bias' => ['numbers' => $biasedNums, 'stars' => $biasedStars,
             'significant_tests' => count(array_filter($tests, fn($t) => $t['significant']))],
     ];
@@ -1353,4 +1358,386 @@ function euro_maps_json(): void
     header('Cache-Control: public, max-age=3600');
     header('X-Robots-Tag: noindex');
     echo $body;
+}
+
+/* ---------- Machine learning: dá para prever a próxima zona de impacto? ---------- */
+
+/*
+ * Dois modelos, ambos treinados só com o passado: nos primeiros EURO_ML_TRAIN dos sorteios (depois do aquecimento)
+ * escolhem-se os parâmetros; nos restantes, que o modelo nunca viu, mede-se se prevê melhor do que o acaso.
+ */
+const EURO_ML_TRAIN = 0.6;
+const EURO_ML_ZONES = 8; // o Key map de 1456×1456 dividido em 8×8 zonas de 182×182 chaves
+
+/** Média, desvio-padrão da média, z e valor-p (bilateral) de uma lista de diferenças por sorteio. */
+function euro_mean_z(array $d): array
+{
+    $n = count($d);
+    if ($n < 2) {
+        return ['mean' => 0.0, 'z' => 0.0, 'p' => 1.0, 'n' => $n];
+    }
+    $mean = array_sum($d) / $n;
+    $var = 0.0;
+    foreach ($d as $v) {
+        $var += ($v - $mean) ** 2;
+    }
+    $se = sqrt($var / ($n - 1) / $n) ?: 1e-12;
+    $z = $mean / $se;
+    return ['mean' => $mean, 'z' => round($z, 3), 'p' => euro_z_p($z), 'n' => $n];
+}
+
+/**
+ * Modelo de impactos tipo Hawkes no Key map. Cada zona z tem uma probabilidade base μz (fração das chaves que lá estão)
+ * e uma "memória" dos impactos anteriores: Sz = Σ núcleo gaussiano(distância, σ) × e^(−idade/τ), normalizada.
+ * P(z) ∝ μz · e^(α·Sz). α > 0: zonas atingidas atraem; α < 0: repelem (a hipótese da Lua); α = 0: sem memória.
+ */
+function euro_ml_hawkes(array $draws): array
+{
+    $n = EURO_NUMS;
+    $k = EURO_PICK;
+    $total = (int) euro_comb($n, $k);
+    $side = (int) ceil(sqrt($total));
+    $Z = EURO_ML_ZONES;
+    $zs = $side / $Z;
+    $lastX = ($total - 1) % $side;
+    $lastY = intdiv($total - 1, $side);
+    // Probabilidade base de cada zona = chaves válidas na zona / total.
+    $mu = [];
+    $centers = [];
+    for ($j = 0; $j < $Z; $j++) {
+        for ($i = 0; $i < $Z; $i++) {
+            $x0 = (int) round($i * $zs); $x1 = (int) round(($i + 1) * $zs) - 1;
+            $y0 = (int) round($j * $zs); $y1 = (int) round(($j + 1) * $zs) - 1;
+            $cells = ($x1 - $x0 + 1) * ($y1 - $y0 + 1);
+            if ($lastY >= $y0 && $lastY <= $y1) {
+                $cells -= max(0, $x1 - max($x0, $lastX + 1) + 1); // fim da última linha, sem chaves
+            }
+            $cells -= max(0, $y1 - max($y0, $lastY + 1) + 1) * ($x1 - $x0 + 1);
+            $mu[] = $cells / $total;
+            $centers[] = [($x0 + $x1) / 2, ($y0 + $y1) / 2];
+        }
+    }
+    $Nz = count($mu);
+    $logMu = array_map(fn($m) => log($m), $mu);
+    $pts = [];
+    $zone = [];
+    foreach ($draws as $d) {
+        $r = euro_key_rank($d['nums'], $n);
+        $p = [$r % $side, intdiv($r, $side)];
+        $pts[] = $p;
+        $zone[] = min($Z - 1, (int) floor($p[1] / $zs)) * $Z + min($Z - 1, (int) floor($p[0] / $zs));
+    }
+    $N = count($draws);
+    $start = EURO_TERRAIN_WARMUP;
+    $split = $start + (int) floor(($N - $start) * EURO_ML_TRAIN);
+
+    // Núcleos por σ: w[σ][t][z].
+    $sigmas = [120, 250, 500];
+    $taus = [3, 15, 60];
+    $alphas = [-4, -2, -1, -0.5, -0.25, 0, 0.25, 0.5, 1, 2, 4];
+    $kernels = [];
+    foreach ($sigmas as $s) {
+        foreach ($pts as $t => [$px, $py]) {
+            foreach ($centers as $z => [$cx, $cy]) {
+                $kernels[$s][$t][$z] = exp(-(($px - $cx) ** 2 + ($py - $cy) ** 2) / (2 * $s * $s));
+            }
+        }
+    }
+    // Percorre a história com (σ, τ, α) e devolve, para cada t ≥ $start, o log da probabilidade dada à zona sorteada.
+    $run = function (int $s, float $tau, float $alpha, int $from, int $to, bool $detail = false) use ($kernels, $zone, $logMu, $Nz, $mu) {
+        $decay = exp(-1 / $tau);
+        $norm = 1 - $decay; // S fica na escala de "média ponderada" dos núcleos
+        $S = array_fill(0, $Nz, 0.0);
+        $out = [];
+        for ($t = 0; $t < $to; $t++) {
+            if ($t >= $from) {
+                $logits = [];
+                $max = -INF;
+                for ($z = 0; $z < $Nz; $z++) {
+                    $logits[$z] = $logMu[$z] + $alpha * $S[$z] * $norm;
+                    $max = max($max, $logits[$z]);
+                }
+                $sum = 0.0;
+                foreach ($logits as $l) {
+                    $sum += exp($l - $max);
+                }
+                $lse = $max + log($sum);
+                $row = ['ll' => $logits[$zone[$t]] - $lse, 'base' => $logMu[$zone[$t]]];
+                if ($detail) {
+                    $best = array_search(max($logits), $logits, true);
+                    $row += ['best' => $best, 'hit' => $best === $zone[$t], 'mu_best' => $mu[$best]];
+                }
+                $out[] = $row;
+            }
+            for ($z = 0; $z < $Nz; $z++) {
+                $S[$z] = $S[$z] * $decay + $kernels[$s][$t][$z];
+            }
+        }
+        return [$out, $S];
+    };
+
+    // Treino: melhor (σ, τ, α) pela verosimilhança nos sorteios de treino.
+    $best = null;
+    $grid = [];
+    foreach ($sigmas as $s) {
+        foreach ($taus as $tau) {
+            foreach ($alphas as $a) {
+                [$rows] = $run($s, $tau, $a, $start, $split);
+                $ll = array_sum(array_column($rows, 'll'));
+                if ($best === null || $ll > $best['ll']) {
+                    $best = ['sigma' => $s, 'tau' => $tau, 'alpha' => $a, 'll' => $ll];
+                }
+                if ($a == 0) {
+                    $grid['ll0'] = $ll;
+                }
+            }
+        }
+    }
+    // Teste fora da amostra.
+    [$rows] = $run($best['sigma'], $best['tau'], $best['alpha'], $split, $N, true);
+    $diff = array_map(fn($r) => ($r['ll'] - $r['base']) / M_LN2, $rows); // bits ganhos por sorteio vs. acaso
+    $stat = euro_mean_z($diff);
+    $hits = count(array_filter($rows, fn($r) => $r['hit']));
+    $expHits = array_sum(array_column($rows, 'mu_best'));
+    $varHits = array_sum(array_map(fn($r) => $r['mu_best'] * (1 - $r['mu_best']), $rows));
+    $matches = [];
+    $centerKey = function (int $z) use ($centers, $side, $total, $n, $k): array {
+        $rank = (int) round($centers[$z][1]) * $side + (int) round($centers[$z][0]);
+        return euro_key_unrank(min($rank, $total - 1), $n, $k);
+    };
+    foreach ($rows as $i => $r) {
+        $matches[] = count(array_intersect($centerKey($r['best']), $draws[$split + $i]['nums']));
+    }
+    // Previsão para o próximo sorteio, com toda a história.
+    [, $S] = $run($best['sigma'], $best['tau'], $best['alpha'], $N, $N);
+    $decay = exp(-1 / $best['tau']);
+    $logits = [];
+    foreach ($S as $z => $v) {
+        $logits[$z] = $logMu[$z] + $best['alpha'] * $v * (1 - $decay);
+    }
+    $max = max($logits);
+    $sum = array_sum(array_map(fn($l) => exp($l - $max), $logits));
+    $next = array_map(fn($l) => exp($l - $max) / $sum, $logits);
+    $ratio = [];
+    foreach ($next as $z => $p) {
+        $ratio[$z] = $p / $mu[$z];
+    }
+    arsort($ratio);
+    $top = [];
+    foreach (array_slice($ratio, 0, 3, true) as $z => $rt) {
+        $top[] = ['zone' => [$z % $Z + 1, intdiv($z, $Z) + 1], 'p' => round($next[$z], 5), 'base' => round($mu[$z], 5),
+            'ratio' => round($rt, 4), 'key' => $centerKey($z)];
+    }
+    $varMatch = $k * ($k / $n) * (1 - $k / $n) * ($n - $k) / ($n - 1);
+    $meanMatch = array_sum($matches) / max(1, count($matches));
+    return [
+        'zones' => $Z, 'zone_size' => round($zs, 1), 'train' => [$draws[$start]['date'], $draws[$split - 1]['date'], $split - $start],
+        'test' => [$draws[$split]['date'], $draws[$N - 1]['date'], $N - $split],
+        'params' => ['sigma' => $best['sigma'], 'tau' => $best['tau'], 'alpha' => $best['alpha']],
+        'train_gain_bits' => round(($best['ll'] - $grid['ll0']) / M_LN2, 3),
+        'gain_bits' => round($stat['mean'], 5), 'z' => $stat['z'], 'p' => $stat['p'],
+        'hits' => $hits, 'expected_hits' => round($expHits, 2), 'hits_z' => round(($hits - $expHits) / sqrt($varHits ?: 1), 3),
+        'mean_match' => round($meanMatch, 4), 'expected_match' => $k * $k / $n,
+        'match_z' => round(($meanMatch - $k * $k / $n) / sqrt($varMatch / max(1, count($matches))), 3),
+        'next' => array_map(fn($p) => round($p, 5), $next), 'base' => array_map(fn($m) => round($m, 5), $mu), 'next_top' => $top,
+    ];
+}
+
+/** Resolve A·x = b (sistema pequeno, eliminação de Gauss com pivô). */
+function euro_solve(array $A, array $b): array
+{
+    $n = count($b);
+    for ($i = 0; $i < $n; $i++) {
+        $A[$i][] = $b[$i];
+    }
+    for ($c = 0; $c < $n; $c++) {
+        $p = $c;
+        for ($r = $c + 1; $r < $n; $r++) {
+            if (abs($A[$r][$c]) > abs($A[$p][$c])) {
+                $p = $r;
+            }
+        }
+        [$A[$c], $A[$p]] = [$A[$p], $A[$c]];
+        $piv = $A[$c][$c] ?: 1e-12;
+        for ($r = 0; $r < $n; $r++) {
+            if ($r !== $c) {
+                $f = $A[$r][$c] / $piv;
+                for ($j = $c; $j <= $n; $j++) {
+                    $A[$r][$j] -= $f * $A[$c][$j];
+                }
+            }
+        }
+    }
+    $x = [];
+    for ($i = 0; $i < $n; $i++) {
+        $x[$i] = $A[$i][$n] / ($A[$i][$i] ?: 1e-12);
+    }
+    return $x;
+}
+
+/**
+ * Regressão logística: probabilidade de cada número sair no próximo sorteio a partir de 5 variáveis do passado.
+ * Treino por IRLS (Newton) nos sorteios de treino; avaliação fora da amostra contra p = 0,1.
+ */
+function euro_ml_logit(array $draws): array
+{
+    $n = EURO_NUMS;
+    $N = count($draws);
+    $start = EURO_TERRAIN_WARMUP;
+    $split = $start + (int) floor(($N - $start) * EURO_ML_TRAIN);
+    $names = ['Draws since last appearance (log)', 'Times drawn in the last 10 draws', 'Long-run frequency so far',
+        'Was in the previous draw', 'Recent activity of neighbours (±1, ±2)'];
+    // Variáveis de cada número antes de cada sorteio t (só com sorteios < t).
+    $X = [];
+    $Y = [];
+    $last = array_fill(1, $n, -1);
+    $count = array_fill(1, $n, 0);
+    $recent = array_fill(1, $n, []);
+    $neigh = array_fill(1, $n, 0.0);
+    $prev = [];
+    for ($t = 0; $t <= $N; $t++) {
+        if ($t >= $start) {
+            $drawn = $t < $N ? array_flip($draws[$t]['nums']) : [];
+            for ($b = 1; $b <= $n; $b++) {
+                $gap = $last[$b] < 0 ? $t + 1 : $t - $last[$b];
+                $X[$t][$b] = [log(1 + $gap), count(array_filter($recent[$b], fn($i) => $i >= $t - 10)), $count[$b] / max(1, $t),
+                    isset($prev[$b]) ? 1.0 : 0.0, $neigh[$b]];
+                $Y[$t][$b] = isset($drawn[$b]) ? 1 : 0;
+            }
+        }
+        if ($t === $N) {
+            break;
+        }
+        $prev = array_flip($draws[$t]['nums']);
+        for ($b = 1; $b <= $n; $b++) {
+            $neigh[$b] *= exp(-1 / 10);
+        }
+        foreach ($draws[$t]['nums'] as $b) {
+            $last[$b] = $t;
+            $count[$b]++;
+            $recent[$b][] = $t;
+            foreach ([-2, -1, 1, 2] as $o) {
+                if ($b + $o >= 1 && $b + $o <= $n) {
+                    $neigh[$b + $o] += 1;
+                }
+            }
+        }
+    }
+    // Normalização com média e desvio do treino.
+    $F = count($names);
+    $mean = array_fill(0, $F, 0.0);
+    $sd = array_fill(0, $F, 0.0);
+    $m = 0;
+    for ($t = $start; $t < $split; $t++) {
+        foreach ($X[$t] as $x) {
+            foreach ($x as $f => $v) {
+                $mean[$f] += $v;
+            }
+            $m++;
+        }
+    }
+    $mean = array_map(fn($v) => $v / $m, $mean);
+    for ($t = $start; $t < $split; $t++) {
+        foreach ($X[$t] as $x) {
+            foreach ($x as $f => $v) {
+                $sd[$f] += ($v - $mean[$f]) ** 2;
+            }
+        }
+    }
+    $sd = array_map(fn($v) => sqrt($v / $m) ?: 1.0, $sd);
+    $row = fn(array $x) => array_merge([1.0], array_map(fn($v, $f) => ($v - $mean[$f]) / $sd[$f], $x, array_keys($x)));
+    $sig = fn(float $z) => 1 / (1 + exp(-$z));
+
+    // IRLS
+    $beta = array_merge([log(0.1 / 0.9)], array_fill(0, $F, 0.0));
+    $P = $F + 1;
+    $H = [];
+    for ($it = 0; $it < 12; $it++) {
+        $g = array_fill(0, $P, 0.0);
+        $H = array_fill(0, $P, array_fill(0, $P, 0.0));
+        for ($t = $start; $t < $split; $t++) {
+            foreach ($X[$t] as $b => $x) {
+                $r = $row($x);
+                $z = 0.0;
+                foreach ($r as $i => $v) {
+                    $z += $beta[$i] * $v;
+                }
+                $p = $sig($z);
+                $w = $p * (1 - $p);
+                $e = $Y[$t][$b] - $p;
+                for ($i = 0; $i < $P; $i++) {
+                    $g[$i] += $e * $r[$i];
+                    for ($j = $i; $j < $P; $j++) {
+                        $H[$i][$j] += $w * $r[$i] * $r[$j];
+                    }
+                }
+            }
+        }
+        for ($i = 0; $i < $P; $i++) {
+            $H[$i][$i] += 1e-6;
+            for ($j = 0; $j < $i; $j++) {
+                $H[$i][$j] = $H[$j][$i];
+            }
+        }
+        $step = euro_solve($H, $g);
+        foreach ($step as $i => $v) {
+            $beta[$i] += $v;
+        }
+        if (max(array_map('abs', $step)) < 1e-8) {
+            break;
+        }
+    }
+    // Erros-padrão: diagonal da inversa do Hessiano.
+    $coefs = [];
+    for ($i = 1; $i < $P; $i++) {
+        $e = array_fill(0, $P, 0.0);
+        $e[$i] = 1.0;
+        $se = sqrt(max(1e-18, euro_solve($H, $e)[$i]));
+        $z = $beta[$i] / $se;
+        $coefs[] = ['name' => $names[$i - 1], 'beta' => round($beta[$i], 4), 'z' => round($z, 2), 'p' => euro_z_p($z)];
+    }
+    $predict = function (int $t) use ($X, $row, $beta, $sig): array {
+        $out = [];
+        foreach ($X[$t] as $b => $x) {
+            $z = 0.0;
+            foreach ($row($x) as $i => $v) {
+                $z += $beta[$i] * $v;
+            }
+            $out[$b] = $sig($z);
+        }
+        return $out;
+    };
+    // Teste fora da amostra: bits ganhos por sorteio vs. p = 0,1 e números certos com os 5 mais prováveis.
+    $diff = [];
+    $matches = [];
+    $base = 0.1;
+    for ($t = $split; $t < $N; $t++) {
+        $p = $predict($t);
+        $d = 0.0;
+        foreach ($p as $b => $pb) {
+            $y = $Y[$t][$b];
+            $d += ($y ? log($pb) - log($base) : log(1 - $pb) - log(1 - $base)) / M_LN2;
+        }
+        $diff[] = $d;
+        arsort($p);
+        $matches[] = count(array_intersect(array_slice(array_keys($p), 0, 5), $draws[$t]['nums']));
+    }
+    $stat = euro_mean_z($diff);
+    $k = EURO_PICK;
+    $varMatch = $k * ($k / $n) * (1 - $k / $n) * ($n - $k) / ($n - 1);
+    $meanMatch = array_sum($matches) / max(1, count($matches));
+    $next = $predict($N);
+    $nextSorted = $next;
+    arsort($nextSorted);
+    return [
+        'train' => [$draws[$start]['date'], $draws[$split - 1]['date'], $split - $start],
+        'test' => [$draws[$split]['date'], $draws[$N - 1]['date'], $N - $split],
+        'coefs' => $coefs,
+        'gain_bits' => round($stat['mean'], 5), 'z' => $stat['z'], 'p' => $stat['p'],
+        'mean_match' => round($meanMatch, 4), 'expected_match' => $k * $k / $n,
+        'match_z' => round(($meanMatch - $k * $k / $n) / sqrt($varMatch / max(1, count($matches))), 3),
+        'next' => array_map(fn($v) => round($v, 5), $next),
+        'next_top' => array_map('intval', array_slice(array_keys($nextSorted), 0, 5)),
+        'next_range' => [round(min($next), 4), round(max($next), 4)],
+    ];
 }

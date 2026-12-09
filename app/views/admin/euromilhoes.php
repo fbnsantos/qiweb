@@ -33,6 +33,12 @@ $busy = "this.querySelectorAll('button').forEach(b => { b.disabled = true; }); t
                 (acaso: 50 %, p = <?= number_format($tn['hypothesis']['p'], 3, ',', ' ') ?>); a chave mais calma acertaria
                 <?= number_format($tn['hypothesis']['mean_match'], 3, ',', ' ') ?> números por sorteio (acaso: 0,5).</p>
         <?php endif; ?>
+        <?php if (!empty($r['ml'])): $hk = $r['ml']['hawkes']; $lg = $r['ml']['logit']; ?>
+            <p><strong>Machine learning</strong> (treino até ao sorteio de <?= e($hk['train'][1]) ?>, avaliado em <?= $hk['test'][2] ?> sorteios que os modelos não viram):
+                modelo de impactos (Hawkes, α = <?= $hk['params']['alpha'] ?>) <?= number_format($hk['gain_bits'], 5, ',', ' ') ?> bits/sorteio vs. acaso (p = <?= number_format($hk['p'], 3, ',', ' ') ?>);
+                regressão logística <?= number_format($lg['gain_bits'], 5, ',', ' ') ?> bits/sorteio (p = <?= number_format($lg['p'], 3, ',', ' ') ?>).
+                Valores negativos ou não significativos = não preveem melhor do que o acaso.</p>
+        <?php endif; ?>
     </div>
 <?php endif; ?>
 
@@ -66,7 +72,7 @@ $busy = "this.querySelectorAll('button').forEach(b => { b.disabled = true; }); t
         </select>
     </label>
     <p class="hint">Cada história simula tantos sorteios como os reais. Mais simulações dão valores-p mais precisos mas demoram mais
-        (com 1 000 histórias, a análise completa com o terreno leva cerca de 20–25 segundos).</p>
+        (com 1 000 histórias, a análise completa com o terreno leva cerca de 25 segundos).</p>
     <label>Fonte dos sorteios (JSON)
         <input type="url" name="euro_source_url" value="<?= e(setting('euro_source_url', EURO_SOURCE)) ?>">
     </label>

@@ -240,3 +240,7 @@ body.mce-content-body { max-width: 760px; margin: 0 auto; padding: 16px 22px !im
 .terrain-tip > div b { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 3px; align-items: center; text-align: right; font-weight: 600; }
 .terrain-tip small { color: var(--muted); font-weight: 400; }
 .terrain-tip .tip-note { margin: 6px 0 0; color: var(--muted); font-size: 0.74rem; }
+.ml-grid { display: block; width: 100%; max-width: 360px; height: auto; margin: 8px 0 14px; }
+.ml-grid rect.pos { fill: var(--volt); }
+.ml-grid rect.neg { fill: #e5534b; }
+.ml-grid text { font: 9px var(--mono); fill: var(--fg); }
