@@ -250,3 +250,7 @@ body.mce-content-body { max-width: 760px; margin: 0 auto; padding: 16px 22px !im
 .mykeys h4 { display: flex; align-items: center; gap: 12px; margin: 18px 0 6px; }
 .mykeys-suggest p { margin: 6px 0; }
 .terrain-tip .tip-mine b { color: #5aa9ff; }
+.mykeys-best tr.on td { background: rgba(198, 244, 50, 0.08); }
+.mykeys-best td { white-space: nowrap; }
+.mykeys-suggest { overflow-x: auto; }
+.mykeys-picked code { font-size: 0.85rem; }

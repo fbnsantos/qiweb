@@ -420,7 +420,7 @@
     const MINE_COLOR = '#5aa9ff';
     const PAIR_P = comb(48, 3) / comb(50, 5); // um par de números sai 1 vez em 122,5 sorteios
     const pairId = (a, b) => (a < b ? a * 100 + b : b * 100 + a);
-    const MINE = { text: '', keys: [], errors: [], nums: new Map(), stars: new Map(), mask: null, masked: 0, overlay: null, listeners: [] };
+    const MINE = { text: '', keys: [], errors: [], nums: new Map(), stars: new Map(), mask: null, masked: 0, overlay: null, listeners: [], picked: [] };
 
     /** Lê "3 12 19 27 44 + 2 9", uma chave por linha (no máximo 3). */
     function parseMine(text) {
@@ -535,7 +535,7 @@
     }
 
     /** Painel: contas, histórico e chaves sugeridas sem nenhum par excluído. */
-    function mineReport(real, starFrom) {
+    function mineReport(real, starFrom, server) {
         const N = real.length;
         const starDraws = real.filter((d) => d.date >= starFrom);
         const total = TYPES.rnums.total;
@@ -582,28 +582,175 @@
                 ${Sx ? `<tr><td>Draws with one of your star pairs (since ${dateText(starFrom)})</td><td>${n(hitStar)} of ${n(starDraws.length)}</td><td>${fmt(starDraws.length * pStar)}</td></tr>` : ''}
             </table>
             <p>${verdict}</p>
-            <h4>Keys that avoid every struck-out pair <button type="button" class="terrain-reroll mykeys-more">↻ Other keys</button></h4>
-            <div class="mykeys-suggest">${suggestMine().map((k) => `<p class="balls">${k.nums.map((v) => ball(v)).join('')}${k.stars.map((v) => ball(v, true)).join('')}</p>`).join('')}</div>
+            <h4>Best keys that avoid every struck-out pair</h4>
+            <p class="muted">All ${n(total - MINE.masked)} keys left are scored by how calm their ground is on both maps: the 10 pairs of each key on the <em>Impact terrain</em>, and its own point on the <em>Key-number map</em> (each measured against the terrain expected by chance). The score is the average of the two percentiles (100 = calmest on both). Best first; no two keys share more than 3 numbers.</p>
+            <div class="mykeys-suggest">${bestTable(server)}</div>
             <p class="note">Striking pairs out does <strong>not</strong> make the other keys more likely: each full key still wins 1 in 139,838,160.
-                It only means that in the ${pct(1 - pClean)} of draws that bring one of these pairs, none of the keys above can win the jackpot.
-                The suggested keys are random among those left, and share no pair with each other, so they never all miss for the same reason.</p>`;
+                Calm ground does not change the odds either (the tests above find no effect). The ranking only chooses <em>among</em> equally likely keys;
+                in the ${pct(1 - pClean)} of draws that bring one of your struck-out pairs, none of these keys can win the jackpot.</p>`;
     }
 
-    /** 3 chaves ao acaso sem pares excluídos e sem pares em comum entre elas. */
-    function suggestMine() {
-        const used = new Set(MINE.nums.keys()), usedStars = new Set(MINE.stars.keys());
-        const out = [];
-        for (let tries = 0; out.length < 3 && tries < 5000; tries++) {
-            const nums = pick(50, 5);
-            const ids = pairs(nums).filter(([a, b]) => a < b).map(([a, b]) => pairId(a, b));
-            if (ids.some((id) => used.has(id))) continue;
-            let stars;
-            do stars = pick(12, 2); while (usedStars.has(pairId(...stars)));
-            ids.forEach((id) => used.add(id));
-            usedStars.add(pairId(...stars));
-            out.push({ nums, stars });
+    /* ---------- Melhores chaves pelos dois terrenos ---------- */
+
+    /**
+     * Calma de todas as 2 118 760 chaves (por ordem de número, que é a ordem lexicográfica):
+     *  - Impact terrain: soma da anomalia dos seus 10 pares no mapa 50×50;
+     *  - Key map: anomalia do bloco onde a chave cai no quadrado de 1456×1456.
+     * Positivo = atingido menos do que o acaso previa. Calculado uma vez e guardado.
+     */
+    let SCORES = null;
+    function keyScores(server) {
+        if (SCORES) return SCORES;
+        const t0 = performance.now();
+        const pm = server.nums, km = server.rnums;
+        if (!pm || !km) return null;
+        const t = TYPES.rnums, total = t.total, side = t.K;
+        const P = pm.anomaly, KA = km.anomaly, G = km.grid, blk = side / G;
+        const pair = new Float32Array(total), key = new Float32Array(total);
+        let r = 0;
+        for (let a = 1; a <= 46; a++) for (let b = a + 1; b <= 47; b++) {
+            const sab = P[(a - 1) * 50 + b - 1];
+            for (let c = b + 1; c <= 48; c++) {
+                const sc = sab + P[(a - 1) * 50 + c - 1] + P[(b - 1) * 50 + c - 1];
+                for (let d = c + 1; d <= 49; d++) {
+                    const sd = sc + P[(a - 1) * 50 + d - 1] + P[(b - 1) * 50 + d - 1] + P[(c - 1) * 50 + d - 1];
+                    for (let e = d + 1; e <= 50; e++, r++) {
+                        pair[r] = sd + P[(a - 1) * 50 + e - 1] + P[(b - 1) * 50 + e - 1] + P[(c - 1) * 50 + e - 1] + P[(d - 1) * 50 + e - 1];
+                        key[r] = KA[Math.floor(Math.floor(r / side) / blk) * G + Math.floor((r % side) / blk)] ?? 0;
+                    }
+                }
+            }
         }
+        const stats = (arr) => {
+            let s = 0, s2 = 0;
+            for (let i = 0; i < arr.length; i++) { s += arr[i]; s2 += arr[i] * arr[i]; }
+            const mean = s / arr.length;
+            return { mean, sd: Math.sqrt(s2 / arr.length - mean * mean) || 1, sorted: Float32Array.from(arr).sort() };
+        };
+        // Estrelas: 66 pares, calma no mapa 12×12 e no 9×9.
+        const sm = server.stars, rsm = server.rstars;
+        const stars = [];
+        for (let a = 1; a <= 11; a++) for (let b = a + 1; b <= 12; b++) {
+            const rk = rankOf([a, b], 12);
+            stars.push({ stars: [a, b], pair: sm ? sm.anomaly[(a - 1) * 12 + b - 1] : 0, key: rsm ? (rsm.anomaly[rk] ?? 0) : 0 });
+        }
+        const sp = stats(stars.map((s) => s.pair)), sk = stats(stars.map((s) => s.key));
+        stars.forEach((s) => { s.z = (below(sp.sorted, s.pair) + below(sk.sorted, s.key)) / 2; s.pPair = below(sp.sorted, s.pair); s.pKey = below(sk.sorted, s.key); });
+        stars.sort((x, y) => y.z - x.z);
+        // Percentil de cada chave em cada mapa (fração das chaves menos calmas do que ela).
+        const sp0 = stats(pair), sk0 = stats(key);
+        const pp = new Float32Array(total), pk = new Float32Array(total);
+        for (let i = 0; i < total; i++) { pp[i] = below(sp0.sorted, pair[i]); pk[i] = below(sk0.sorted, key[i]); }
+        SCORES = { pp, pk, stars, ms: Math.round(performance.now() - t0) };
+        return SCORES;
+    }
+
+    /** Fração dos valores abaixo de v (= "mais calma do que x % das chaves"). */
+    function below(sorted, v) {
+        let lo = 0, hi = sorted.length;
+        while (lo < hi) { const mid = (lo + hi) >> 1; sorted[mid] < v ? (lo = mid + 1) : (hi = mid); }
+        return lo / sorted.length;
+    }
+
+    /**
+     * As melhores chaves sem pares excluídos: pontuação = z no Impact terrain + z no Key map.
+     * Entre as 4000 melhores, escolhe 10 com no máximo 3 números em comum; estrelas = os melhores pares não excluídos.
+     */
+    function bestMine(server, want = 10) {
+        const S = keyScores(server);
+        if (!S) return null;
+        const { pp, pk } = S;
+        const L = 4000;
+        const heapV = new Float64Array(L), heapR = new Int32Array(L);
+        let size = 0;
+        const down = (i) => {
+            for (;;) {
+                const l = 2 * i + 1, rr = l + 1;
+                let m = i;
+                if (l < size && heapV[l] < heapV[m]) m = l;
+                if (rr < size && heapV[rr] < heapV[m]) m = rr;
+                if (m === i) return;
+                [heapV[i], heapV[m]] = [heapV[m], heapV[i]];
+                [heapR[i], heapR[m]] = [heapR[m], heapR[i]];
+                i = m;
+            }
+        };
+        for (let r = 0; r < pp.length; r++) {
+            if (MINE.mask && MINE.mask[r]) continue;
+            const z = (pp[r] + pk[r]) / 2;
+            if (size < L) {
+                let i = size++;
+                heapV[i] = z; heapR[i] = r;
+                while (i > 0) {
+                    const p = (i - 1) >> 1;
+                    if (heapV[p] <= heapV[i]) break;
+                    [heapV[i], heapV[p]] = [heapV[p], heapV[i]];
+                    [heapR[i], heapR[p]] = [heapR[p], heapR[i]];
+                    i = p;
+                }
+            } else if (z > heapV[0]) {
+                heapV[0] = z; heapR[0] = r;
+                down(0);
+            }
+        }
+        const cand = [...Array(size).keys()].map((i) => ({ rank: heapR[i], z: heapV[i] })).sort((x, y) => y.z - x.z);
+        const out = [];
+        for (const c of cand) {
+            const nums = unrank(c.rank, 50, 5);
+            if (out.some((o) => o.nums.filter((v) => nums.includes(v)).length > 3)) continue;
+            out.push({ ...c, nums, pPair: pp[c.rank], pKey: pk[c.rank] });
+            if (out.length >= want) break;
+        }
+        const starList = S.stars.filter((s) => !MINE.stars.has(pairId(...s.stars)));
+        out.forEach((o, i) => { o.star = starList[i % starList.length]; });
         return out;
+    }
+
+    function bestTable(server) {
+        const best = bestMine(server);
+        if (!best) return '<p class="muted">The calm maps are not available: run the analysis in the backoffice first.</p>';
+        const p = (v) => `calmer than ${Math.round(v * 100)}%`;
+        return `<table class="euro-table mykeys-best"><tr><th>#</th><th>Key</th><th>Impact terrain</th><th>Key map</th><th>Stars</th><th title="Average of the two map percentiles, out of 100">Score</th><th>Pick</th></tr>`
+            + best.map((o, i) => {
+                const text = `${o.nums.join(' ')} + ${o.star.stars.join(' ')}`;
+                const on = MINE.picked.some((k) => k.text === text);
+                return `<tr data-key="${text}" data-rank="${o.rank}" class="${on ? 'on' : ''}"><td>${i + 1}</td>`
+                    + `<td class="balls">${o.nums.map((v) => ball(v)).join('')}${o.star.stars.map((v) => ball(v, true)).join('')}</td>`
+                    + `<td>${p(o.pPair)}</td><td>${p(o.pKey)} <small class="muted">#${o.rank.toLocaleString('en')}</small></td>`
+                    + `<td>${p((o.star.pPair + o.star.pKey) / 2)}</td><td><b>${(o.z * 100).toFixed(2)}</b></td>`
+                    + `<td><input type="checkbox" class="mykeys-pick" ${on ? 'checked' : ''} aria-label="Pick key ${i + 1}"></td></tr>`;
+            }).join('') + '</table>'
+            + `<p class="mykeys-picked">${pickedText()}</p>`;
+    }
+
+    const pickedText = () => (MINE.picked.length
+        ? `Picked: <code>${MINE.picked.map((k) => k.text).join('  ·  ')}</code> <button type="button" class="terrain-reroll mykeys-copy">Copy</button> (shown in white on the maps)`
+        : 'Tick keys to see them in white on the maps and copy them.');
+
+    /** Chaves escolhidas, a branco, por cima dos mapas. */
+    function drawPicked(ctx, m) {
+        if (!MINE.picked.length) return;
+        const t = m.type, D = t.display, cell = D / t.K;
+        ctx.save();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = Math.max(1.5, D / 300);
+        for (const k of MINE.picked) {
+            const balls = t.star ? k.stars : k.nums;
+            if (t.kind === 'pairs') {
+                for (const [x, y] of pairs(balls)) {
+                    ctx.beginPath();
+                    ctx.arc((x - 0.5) * cell, (y - 0.5) * cell, cell * 0.45, 0, 2 * Math.PI);
+                    ctx.stroke();
+                }
+            } else {
+                const r = rankOf(balls, t.n);
+                const cx = (r % t.K + 0.5) * cell, cy = (Math.floor(r / t.K) + 0.5) * cell;
+                ctx.beginPath();
+                ctx.arc(cx, cy, t.star ? cell * 0.4 : D / 60, 0, 2 * Math.PI);
+                ctx.stroke();
+            }
+        }
+        ctx.restore();
     }
 
     try { MINE.text = localStorage.getItem(MINE_STORE) || ''; } catch (e) { /* modo privado */ }
@@ -680,6 +827,7 @@
                     drawLanding(m.ctx, m, m.server);
                     drawEmpty(m.ctx, m);
                     drawMine(m.ctx, m);
+                    drawPicked(m.ctx, m);
                     if (timer) {
                         const recent = m.steps.slice(Math.max(0, count - 5), count);
                         const lastStep = recent[recent.length - 1];
@@ -700,6 +848,7 @@
                 const recent = m.steps.slice(Math.max(0, count - 5), count);
                 const lastStep = recent[recent.length - 1];
                 drawMine(m.ctx, m);
+                drawPicked(m.ctx, m);
                 drawImpacts(m.ctx, m, lastStep && lastStep.date === date ? recent : []);
                 drawYear(m.ctx, m, timer && date ? date.slice(0, 4) : '');
             }
@@ -761,14 +910,26 @@
             const show = () => {
                 err.hidden = !MINE.errors.length;
                 err.textContent = MINE.errors.join(' ');
-                out.innerHTML = MINE.keys.length ? mineReport(real, starFrom) : '';
+                out.innerHTML = MINE.keys.length ? mineReport(real, starFrom, server.maps) : '';
             };
             MINE.listeners.push(show);
             input.value = MINE.text;
             let wait;
             input.addEventListener('input', () => { clearTimeout(wait); wait = setTimeout(() => setMine(input.value), 400); });
             out.addEventListener('click', (ev) => {
-                if (ev.target.closest('.mykeys-more')) out.querySelector('.mykeys-suggest').innerHTML = suggestMine().map((k) => `<p class="balls">${k.nums.map((v) => ball(v)).join('')}${k.stars.map((v) => ball(v, true)).join('')}</p>`).join('');
+                const box = ev.target.closest('.mykeys-pick');
+                if (box) {
+                    const text = box.closest('tr').dataset.key;
+                    MINE.picked = MINE.picked.filter((k) => k.text !== text);
+                    if (box.checked) {
+                        const [a, b] = text.split('+');
+                        MINE.picked.push({ text, nums: a.trim().split(' ').map(Number), stars: b.trim().split(' ').map(Number) });
+                    }
+                    box.closest('tr').classList.toggle('on', box.checked);
+                    out.querySelector('.mykeys-picked').innerHTML = pickedText();
+                    MINE.listeners.forEach((f) => f !== show && f());
+                }
+                if (ev.target.closest('.mykeys-copy')) navigator.clipboard?.writeText(MINE.picked.map((k) => k.text).join('\n'));
             });
         }
         if (MINE.text && !MINE.keys.length && !MINE.errors.length) setMine(MINE.text);
