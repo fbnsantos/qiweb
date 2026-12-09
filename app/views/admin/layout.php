@@ -8,6 +8,7 @@ $nav = [
     '/admin/appearance' => 'Aspeto',
     '/admin/stats' => 'Estatísticas',
     '/admin/seo' => 'SEO',
+    '/admin/euromilhoes' => 'Euromilhões',
     '/admin/media' => 'Imagens',
     '/admin/settings' => 'Definições',
     '/admin/update' => 'Atualizar (git)',

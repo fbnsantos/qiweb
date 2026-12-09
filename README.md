@@ -30,6 +30,7 @@ config.php       ← configuração e segredos (copiar de config.sample.php; for
 | SEO | Avisos por página (descrição, título, texto), indexação, verificação Google/Bing, imagem de partilha e ficheiros gerados |
 | Aspeto | Tema do site: **Escuro** (o original), **Claro** (brancos e cinzentos) ou **Personalizado** (cores, tipo de letra, cantos e grelha do topo à escolha) |
 | Estatísticas | Visualizações e visitantes por dia, páginas mais vistas, origens, países, dispositivos, robôs, erros 404 |
+| Euromilhões | Atualizar as chaves (JSON da [euromilhoes-api](https://github.com/LDinisPT/euromilhoes-api)), forçar a análise, escolher o n.º de simulações Monte Carlo e ligar/desligar a página pública `/euromilhoes` |
 | Imagens | Biblioteca de imagens e PDF |
 | Definições | Nome e idioma do site, rodapé, email de aviso de contactos |
 | Atualizar (git) | `git fetch` + `git reset --hard origin/main`: põe o servidor igual ao GitHub |
@@ -39,6 +40,16 @@ como cartões; uma linha horizontal separa blocos; o último bloco fica centrado
 
 As estatísticas são contadas pelo próprio site, sem cookies nem serviços externos e sem guardar IPs
 (o visitante é um hash diário). Robôs e visitas com sessão iniciada no backoffice não contam.
+
+### Módulo Euromilhões
+
+Os sorteios ficam na tabela `euro_draws`; a análise (`app/euro.php`) corre só no backoffice e o resultado fica em
+`data/euromilhoes.json`, que a página pública `/euromilhoes` lê (o link aparece sozinho no rodapé). Inclui:
+frequências de números e estrelas (estrelas só desde 27/09/2016, quando passaram a 1–12), correlações phi entre
+números, pares e trios, intervalos entre saídas (χ² contra a lei geométrica), chaves repetidas completas e parciais,
+entropia e teste de sequências, χ² de uniformidade, autocorrelação (Ljung–Box), comparação com histórias simuladas
+por Monte Carlo (1 000 histórias ≈ 3 milhões de sorteios, ~10 s) e deteção de enviesamentos com correção de
+Holm-Bonferroni. As chaves não se atualizam sozinhas: use "Atualizar chaves" depois dos sorteios de terça e sexta.
 
 ## Arrancar localmente
 

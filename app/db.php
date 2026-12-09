@@ -105,6 +105,12 @@ function migrate(PDO $pdo): void
         ip_hash TEXT NOT NULL DEFAULT '',
         handled INTEGER NOT NULL DEFAULT 0
     );
+    CREATE TABLE IF NOT EXISTS euro_draws (
+        date TEXT PRIMARY KEY,
+        n1 INTEGER NOT NULL, n2 INTEGER NOT NULL, n3 INTEGER NOT NULL, n4 INTEGER NOT NULL, n5 INTEGER NOT NULL,
+        s1 INTEGER NOT NULL, s2 INTEGER NOT NULL,
+        jackpot REAL
+    );
     SQL);
 
     // Opções por página acrescentadas depois da primeira versão: formulário de contacto e secções em cartões.

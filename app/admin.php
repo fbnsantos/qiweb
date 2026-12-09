@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-const RESERVED_SLUGS = ['admin', 'home', 'index', 'sitemap', 'robots', 'assets', 'uploads', 'favicon', 'app', 'data', 'git', 'config', 'contact'];
+const RESERVED_SLUGS = ['admin', 'home', 'index', 'sitemap', 'robots', 'assets', 'uploads', 'favicon', 'app', 'data', 'git', 'config', 'contact', 'euromilhoes'];
 const LOGIN_MAX_ATTEMPTS = 5;
 const LOGIN_WINDOW = 900; // 15 minutos
 
@@ -78,6 +78,8 @@ function route_admin(string $sub, string $method): void
         redirect('/admin/contacts');
     } elseif ($sub === '/appearance') {
         admin_appearance($method);
+    } elseif ($sub === '/euromilhoes') {
+        admin_euro($method);
     } elseif ($sub === '/seo') {
         admin_seo($method);
     } elseif ($sub === '/settings') {

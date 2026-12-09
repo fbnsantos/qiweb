@@ -1,6 +1,9 @@
 <?php
 $current = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
 $footerLinks = link_lines(setting('footer_links'));
+if (euro_public() && !in_array(EURO_PATH, $footerLinks, true)) {
+    $footerLinks['Euromilhões'] = EURO_PATH;
+}
 ?><!doctype html>
 <html lang="<?= e(setting('site_lang', 'en')) ?>">
 <head>

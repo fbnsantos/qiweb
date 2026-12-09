@@ -1,0 +1,320 @@
+<?php
+/** @var array $r resultado de euro_analyze() */
+$n = fn(int|float $v, int $d = 0) => number_format((float) $v, $d, '.', ',');
+$pv = fn(float $p) => $p < 0.001 ? '&lt;0.001' : number_format($p, 3);
+$date = fn(string $d) => date('j M Y', strtotime($d));
+$ball = fn(int $v, bool $star = false) => '<span class="ball' . ($star ? ' star' : '') . '">' . $v . '</span>';
+$mc = $r['montecarlo'];
+$sig = $r['bias']['significant_tests'];
+
+/**
+ * Gráfico de barras em SVG. $bars: rótulo => valor; $ref: linha de referência (esperado); $band: ± à volta dela.
+ * $marks: rótulos a destacar; $signed: barras a partir do zero (autocorrelação).
+ */
+$barChart = function (array $bars, ?float $ref = null, float $band = 0, array $marks = [], bool $signed = false, ?float $bound = null, string $label = ''): string {
+    $W = 720; $H = 200; $pad = 24; $count = count($bars);
+    $vals = array_values($bars);
+    $max = max(array_merge(array_map('abs', $vals), [$ref + $band, $bound ?? 0])) * 1.08 ?: 1;
+    $min = $signed ? -$max : 0;
+    $y = fn(float $v) => $pad + ($H - 2 * $pad) * (1 - ($v - $min) / ($max - $min));
+    $bw = ($W - 8) / $count;
+    $svg = '<svg class="chart" viewBox="0 0 ' . $W . ' ' . $H . '" role="img" aria-label="' . e($label) . '">';
+    if ($ref !== null && $band > 0) {
+        $svg .= '<rect class="band" x="0" width="' . $W . '" y="' . round($y($ref + $band), 1) . '" height="' . round($y($ref - $band) - $y($ref + $band), 1) . '"/>';
+    }
+    if ($bound !== null) {
+        $svg .= '<rect class="band" x="0" width="' . $W . '" y="' . round($y($bound), 1) . '" height="' . round($y(-$bound) - $y($bound), 1) . '"/>';
+    }
+    $i = 0;
+    foreach ($bars as $k => $v) {
+        $x = 4 + $i * $bw;
+        $top = $signed ? min($y($v), $y(0)) : $y($v);
+        $h = $signed ? abs($y($v) - $y(0)) : $y(0) - $y($v);
+        $cls = in_array($k, $marks, true) ? 'bar mark' : 'bar';
+        $svg .= '<rect class="' . $cls . '" x="' . round($x + $bw * 0.12, 1) . '" y="' . round($top, 1) . '" width="' . round($bw * 0.76, 1)
+            . '" height="' . round(max($h, 0.5), 1) . '"><title>' . e((string) $k) . ': ' . e((string) $v) . '</title></rect>';
+        if ($count <= 20 || $i % 5 === 0 || $k === array_key_last($bars)) {
+            $svg .= '<text x="' . round($x + $bw / 2, 1) . '" y="' . ($H - 6) . '" text-anchor="middle">' . e((string) $k) . '</text>';
+        }
+        $i++;
+    }
+    if ($ref !== null) {
+        $svg .= '<line class="ref" x1="0" x2="' . $W . '" y1="' . round($y($ref), 1) . '" y2="' . round($y($ref), 1) . '"/>';
+    }
+    if ($signed) {
+        $svg .= '<line class="axis" x1="0" x2="' . $W . '" y1="' . round($y(0), 1) . '" y2="' . round($y(0), 1) . '"/>';
+    }
+    return $svg . '</svg>';
+};
+
+/** Histograma Monte Carlo com o valor real assinalado. */
+$mcChart = function (array $s, string $label): string {
+    $h = $s['hist'];
+    $W = 320; $H = 110; $max = max($h['bins']) ?: 1; $bw = $W / count($h['bins']);
+    $svg = '<svg class="chart mini" viewBox="0 0 ' . $W . ' ' . ($H + 16) . '" role="img" aria-label="' . e($label) . '">';
+    foreach ($h['bins'] as $i => $c) {
+        $bh = $c / $max * ($H - 6);
+        $svg .= '<rect class="bar' . ($i === $h['obs_bin'] ? ' mark' : '') . '" x="' . round($i * $bw + 1, 1) . '" y="' . round($H - $bh, 1)
+            . '" width="' . round($bw - 2, 1) . '" height="' . round(max($bh, 0.5), 1) . '"/>';
+    }
+    $fmt = fn($v) => is_float($v) && floor($v) != $v ? number_format($v, 2) : (string) $v;
+    $svg .= '<text x="0" y="' . ($H + 13) . '">' . $fmt($h['lo']) . '</text><text x="' . $W . '" y="' . ($H + 13) . '" text-anchor="end">' . $fmt($h['hi']) . '</text>';
+    return $svg . '</svg>';
+};
+
+$nums = array_map(fn($f) => $f['count'], $r['freq']['nums']);
+$stars = array_map(fn($f) => $f['count'], $r['freq']['stars']);
+arsort($nums);
+$hot = array_slice(array_keys($nums), 0, 5);
+$cold = array_slice(array_keys($nums), -5);
+ksort($nums);
+?>
+<article class="euro">
+    <header class="wrap-wide page-head">
+        <p class="crumbs"><a href="/">Home</a> / Euromilhões</p>
+        <h1>Euromilhões statistics</h1>
+        <p class="lead muted">Every draw since <?= $date($r['first_date']) ?> — <?= $n($r['draws']) ?> draws — put through ten families of
+            statistical tests and compared with <?= $n($r['simulated_draws']) ?> simulated draws. Is the machine as random as it should be?</p>
+    </header>
+
+    <section class="wrap-wide euro-top">
+        <div class="card verdict <?= $sig ? 'alert' : 'ok' ?>">
+            <p class="eyebrow">Verdict</p>
+            <?php if ($sig === 0): ?>
+                <h2>No statistically significant bias</h2>
+                <p>None of the <?= count($r['tests']) ?> tests in the battery rejects randomness after Holm–Bonferroni correction (α = 0.05).
+                    Small deviations exist, as they always do in random data, but they stay within what chance produces.</p>
+            <?php else: ?>
+                <h2><?= $sig ?> test<?= $sig > 1 ? 's' : '' ?> flag a possible bias</h2>
+                <p>After Holm–Bonferroni correction (α = 0.05), <?= $sig ?> of <?= count($r['tests']) ?> tests reject randomness. See the
+                    <a href="#bias">bias section</a>. A significant result is a signal to look closer, not proof that draws are predictable.</p>
+            <?php endif; ?>
+        </div>
+        <div class="card">
+            <p class="eyebrow">Latest draw · <?= $date($r['last']['date']) ?></p>
+            <p class="balls"><?php foreach ($r['last']['nums'] as $b) echo $ball($b); ?><?php foreach ($r['last']['stars'] as $b) echo $ball($b, true); ?></p>
+            <p class="muted small">Data: <a href="https://github.com/LDinisPT/euromilhoes-api" target="_blank" rel="noopener">euromilhoes-api</a>.
+                Analysis updated <?= e(date('j M Y, H:i', strtotime($r['generated_at']))) ?>.</p>
+        </div>
+    </section>
+
+    <nav class="wrap-wide euro-toc" aria-label="Sections">
+        <a href="#frequency">Frequency</a><a href="#correlation">Correlations</a><a href="#pairs">Pairs &amp; trios</a>
+        <a href="#gaps">Gaps</a><a href="#repeats">Repeats</a><a href="#entropy">Entropy</a><a href="#chi2">χ² uniformity</a>
+        <a href="#autocorr">Autocorrelation</a><a href="#montecarlo">Monte Carlo</a><a href="#bias">Bias</a>
+    </nav>
+
+    <section class="wrap-wide euro-sec" id="frequency">
+        <h2><span>01</span> Frequency of numbers and stars</h2>
+        <p class="muted">Each number should come out in 1 of every 10 draws: <?= $n($r['freq']['expected_num'], 1) ?> times so far. The line is that
+            expectation; the shaded band is the 95% range for a single number. Hot numbers are highlighted.</p>
+        <?= $barChart($nums, $r['freq']['expected_num'], $r['freq']['band_num'], $hot, label: 'Times each number was drawn') ?>
+        <div class="euro-grid">
+            <div><h3>Hottest</h3><p class="balls"><?php foreach ($hot as $b) echo $ball($b) . '<small>' . $nums[$b] . '×</small>'; ?></p></div>
+            <div><h3>Coldest</h3><p class="balls"><?php foreach (array_reverse($cold) as $b) echo $ball($b) . '<small>' . $nums[$b] . '×</small>'; ?></p></div>
+        </div>
+        <h3>Stars (1–12, since <?= $date($r['star_from']) ?>, <?= $n($r['star_draws']) ?> draws)</h3>
+        <p class="muted">Stars were 1–9 until 2011 and 1–11 until September 2016, so only the current 12-star period is comparable.</p>
+        <?= $barChart($stars, $r['freq']['expected_star'], $r['freq']['band_star'], label: 'Times each star was drawn') ?>
+    </section>
+
+    <section class="wrap-wide euro-sec" id="correlation">
+        <h2><span>02</span> Correlations between numbers</h2>
+        <p class="muted">Phi coefficient between the presence of every pair of numbers (<?= $n($r['correlation']['pairs']) ?> pairs). Because five
+            balls are drawn without replacement, the expected value is slightly negative (<?= $r['correlation']['expected_phi'] ?>).
+            Map: green = drawn together more often than chance, red = less often; only |z| ≥ 1 is coloured.</p>
+        <div class="euro-grid">
+            <svg class="heat" viewBox="0 0 510 510" role="img" aria-label="Correlation heatmap of numbers 1 to 50">
+                <rect class="heat-bg" x="10" y="10" width="500" height="500"/>
+                <?php foreach ($r['correlation']['heat'] as $a => $row): foreach ($row as $b => $z): if (abs($z) < 1) continue; ?>
+                    <rect class="<?= $z > 0 ? 'pos' : 'neg' ?>" x="<?= 10 + ($b - 1) * 10 ?>" y="<?= 10 + ($a - 1) * 10 ?>" width="10" height="10"
+                          fill-opacity="<?= round(min(1, abs($z) / 3.5), 2) ?>"><title><?= $a ?> &amp; <?= $b ?>: z = <?= $z ?></title></rect>
+                <?php endforeach; endforeach; ?>
+                <?php for ($i = 10; $i <= 50; $i += 10): ?>
+                    <text x="<?= $i * 10 + 5 ?>" y="8" text-anchor="middle"><?= $i ?></text><text x="8" y="<?= $i * 10 + 8 ?>" text-anchor="end"><?= $i ?></text>
+                <?php endfor; ?>
+            </svg>
+            <div>
+                <p><strong><?= $r['correlation']['strong'] ?></strong> pairs have |z| &gt; 3; pure chance predicts about
+                    <?= $r['correlation']['strong_expected'] ?>.</p>
+                <table class="euro-table">
+                    <tr><th>Most attracted</th><th>φ</th><th>z</th></tr>
+                    <?php foreach (array_slice($r['correlation']['top'], 0, 5) as $c): ?>
+                        <tr><td><?= $c['a'] ?> &amp; <?= $c['b'] ?></td><td><?= $c['phi'] ?></td><td><?= $c['z'] ?></td></tr>
+                    <?php endforeach; ?>
+                    <tr><th>Most repelled</th><th>φ</th><th>z</th></tr>
+                    <?php foreach (array_slice($r['correlation']['bottom'], 0, 5) as $c): ?>
+                        <tr><td><?= $c['a'] ?> &amp; <?= $c['b'] ?></td><td><?= $c['phi'] ?></td><td><?= $c['z'] ?></td></tr>
+                    <?php endforeach; ?>
+                </table>
+            </div>
+        </div>
+    </section>
+
+    <section class="wrap-wide euro-sec" id="pairs">
+        <h2><span>03</span> Pairs and trios</h2>
+        <div class="euro-grid">
+            <div>
+                <p class="muted">A given pair is expected <?= $r['pairs']['expected'] ?> times. <?= $r['pairs']['never'] ?> pairs have never come out together.</p>
+                <table class="euro-table">
+                    <tr><th>Pair</th><th>Times</th></tr>
+                    <?php foreach ($r['pairs']['top'] as $p): ?>
+                        <tr><td class="balls"><?= implode('', array_map($ball, $p['nums'])) ?></td><td><?= $p['count'] ?></td></tr>
+                    <?php endforeach; ?>
+                </table>
+                <p class="muted small">Monte Carlo: the most frequent pair in a random history comes out
+                    <?= $mc['max_pair']['p5'] ?>–<?= $mc['max_pair']['p95'] ?> times (95%); here <?= $mc['max_pair']['observed'] ?>.</p>
+            </div>
+            <div>
+                <p class="muted">A given trio is expected <?= $r['trios']['expected'] ?> times; <?= $n($r['trios']['distinct']) ?> of the
+                    <?= $n($r['trios']['possible']) ?> possible trios have appeared.</p>
+                <table class="euro-table">
+                    <tr><th>Trio</th><th>Times</th></tr>
+                    <?php foreach ($r['trios']['top'] as $p): ?>
+                        <tr><td class="balls"><?= implode('', array_map($ball, $p['nums'])) ?></td><td><?= $p['count'] ?></td></tr>
+                    <?php endforeach; ?>
+                </table>
+                <p class="muted small">Monte Carlo 95% range for the top trio: <?= $mc['max_trio']['p5'] ?>–<?= $mc['max_trio']['p95'] ?>.</p>
+            </div>
+        </div>
+    </section>
+
+    <section class="wrap-wide euro-sec" id="gaps">
+        <h2><span>04</span> Gaps between appearances</h2>
+        <p class="muted">The number of draws between two appearances of a number should follow a geometric law with mean
+            <?= $r['gaps']['expected_mean'] ?>. Bars: observed gaps (30 = 30 or more); line: expected. χ² = <?= $r['gaps']['chi2'] ?>.</p>
+        <?php $gh = $r['gaps']['hist']; ?>
+        <svg class="chart" viewBox="0 0 720 200" role="img" aria-label="Distribution of gaps">
+            <?php $gmax = max(array_merge(array_column($gh, 'observed'), array_column($gh, 'expected'))) * 1.08; $bw = 712 / count($gh); $pts = [];
+            foreach (array_values($gh) as $i => $g):
+                $x = 4 + $i * $bw; $h = $g['observed'] / $gmax * 152; $pts[] = round($x + $bw / 2, 1) . ',' . round(176 - $g['expected'] / $gmax * 152, 1); ?>
+                <rect class="bar" x="<?= round($x + $bw * 0.12, 1) ?>" y="<?= round(176 - $h, 1) ?>" width="<?= round($bw * 0.76, 1) ?>" height="<?= round($h, 1) ?>"><title>gap <?= $i + 1 ?>: <?= $g['observed'] ?> (expected <?= $g['expected'] ?>)</title></rect>
+                <?php if ($i % 5 === 0 || $i === count($gh) - 1): ?><text x="<?= round($x + $bw / 2, 1) ?>" y="194" text-anchor="middle"><?= $i + 1 ?></text><?php endif; ?>
+            <?php endforeach; ?>
+            <polyline class="ref" points="<?= implode(' ', $pts) ?>"/>
+        </svg>
+        <details>
+            <summary>Gaps for every number</summary>
+            <table class="euro-table cols">
+                <tr><th>No.</th><th>Draws since last</th><th>Mean gap</th><th>Longest gap</th></tr>
+                <?php foreach ($r['gaps']['numbers'] as $num => $g): ?>
+                    <tr><td><?= $ball((int) $num) ?></td><td><?= $g['current'] ?></td><td><?= $g['mean'] ?></td><td><?= $g['max'] ?></td></tr>
+                <?php endforeach; ?>
+            </table>
+        </details>
+    </section>
+
+    <section class="wrap-wide euro-sec" id="repeats">
+        <h2><span>05</span> Repeated keys</h2>
+        <div class="euro-grid">
+            <div>
+                <p><strong><?= count($r['repeats']['full']) ?></strong> complete keys (5 numbers + 2 stars) have ever repeated, and
+                    <strong><?= $r['repeats']['quints'] ?></strong> sets of 5 numbers. With 2 118 760 possible sets of numbers, a repeat in
+                    <?= $n($r['draws']) ?> draws would be a coincidence (Monte Carlo average: <?= $mc['quint_repeats']['mean'] ?>).</p>
+                <p><strong><?= $r['repeats']['quad_combos'] ?></strong> groups of 4 numbers came out more than once
+                    (simulated 95% range of repeats: <?= $mc['quad_repeats']['p5'] ?>–<?= $mc['quad_repeats']['p95'] ?>, observed <?= $mc['quad_repeats']['observed'] ?>).</p>
+                <?php if ($r['repeats']['quads']): ?>
+                    <table class="euro-table">
+                        <tr><th>Four numbers</th><th>Times</th></tr>
+                        <?php foreach (array_slice($r['repeats']['quads'], 0, 6) as $q): ?>
+                            <tr><td class="balls"><?= implode('', array_map($ball, $q['nums'])) ?></td><td><?= $q['count'] ?></td></tr>
+                        <?php endforeach; ?>
+                    </table>
+                <?php endif; ?>
+            </div>
+            <div>
+                <p class="muted">Numbers carried over from the previous draw. On average <?= $r['repeats']['overlap_mean'] ?>
+                    (expected <?= $r['repeats']['overlap_expected'] ?>).</p>
+                <table class="euro-table">
+                    <tr><th>Shared with previous draw</th><th>Observed</th><th>Expected</th></tr>
+                    <?php foreach ($r['repeats']['overlap'] as $o): ?>
+                        <tr><td><?= $o['shared'] ?></td><td><?= $o['observed'] ?></td><td><?= $o['expected'] ?></td></tr>
+                    <?php endforeach; ?>
+                </table>
+            </div>
+        </div>
+    </section>
+
+    <section class="wrap-wide euro-sec" id="entropy">
+        <h2><span>06</span> Entropy and quality of randomness</h2>
+        <?php $en = $r['entropy']; ?>
+        <div class="euro-kpis">
+            <div class="card"><b><?= $en['nums'] ?></b><span>bits — entropy of numbers (max <?= $en['nums_max'] ?>,
+                <?= $n($en['nums'] / $en['nums_max'] * 100, 3) ?>%)</span></div>
+            <div class="card"><b><?= $en['stars'] ?></b><span>bits — entropy of stars (max <?= $en['stars_max'] ?>,
+                <?= $n($en['stars'] / $en['stars_max'] * 100, 3) ?>%)</span></div>
+            <div class="card"><b><?= $en['runs'] ?></b><span>runs of the sum above/below its median (expected <?= $en['runs_expected'] ?>, z = <?= $en['runs_z'] ?>)</span></div>
+        </div>
+        <p class="muted">Shannon entropy measures how evenly the balls are spread; a perfectly uniform history reaches the maximum. Finite
+            samples always fall a little short, so the fair comparison is with simulated histories: lower-tail p = <?= $pv($mc['entropy_nums']['p_lower']) ?>.
+            The runs test checks that high and low draws alternate as often as chance predicts.</p>
+    </section>
+
+    <section class="wrap-wide euro-sec" id="chi2">
+        <h2><span>07</span> Uniformity: chi-square tests</h2>
+        <?php $t = array_column($r['tests'], null, 'id'); ?>
+        <table class="euro-table">
+            <tr><th>Test</th><th>χ²</th><th>df</th><th>p-value</th></tr>
+            <tr><td>Numbers 1–50</td><td><?= $n($t['chi2_nums']['stat'], 2) ?></td><td>49</td><td><?= $pv($t['chi2_nums']['p']) ?></td></tr>
+            <tr><td>Stars 1–12</td><td><?= $n($t['chi2_stars']['stat'], 2) ?></td><td>11</td><td><?= $pv($t['chi2_stars']['p']) ?></td></tr>
+            <tr><td>Gap distribution</td><td><?= $n($t['gaps']['stat'], 2) ?></td><td>29</td><td><?= $pv($t['gaps']['p']) ?></td></tr>
+            <tr><td>Carry-over from previous draw</td><td><?= $n($t['overlap']['stat'], 2) ?></td><td>3</td><td><?= $pv($t['overlap']['p']) ?></td></tr>
+        </table>
+        <p class="muted small">The χ² for numbers and stars is scaled by (K−1)/(K−k) because the balls of one draw are taken without replacement;
+            the Monte Carlo below confirms the reference distribution.</p>
+    </section>
+
+    <section class="wrap-wide euro-sec" id="autocorr">
+        <h2><span>08</span> Temporal autocorrelation</h2>
+        <p class="muted">Does a draw say anything about the next ones? Autocorrelation of the sum of the five numbers for lags 1–20. Bars inside
+            the shaded band (±<?= $r['autocorr']['bound'] ?>) are indistinguishable from zero. Ljung–Box Q(20) = <?= $r['autocorr']['ljung_box'] ?>,
+            p = <?= $pv($t['ljung_box']['p']) ?>.</p>
+        <?= $barChart($r['autocorr']['sum'], signed: true, bound: $r['autocorr']['bound'], label: 'Autocorrelation of the draw sum by lag') ?>
+        <p class="muted">Average autocorrelation of the presence of each number (lags 1–10; band ±<?= $r['autocorr']['presence_bound'] ?>):</p>
+        <?= $barChart($r['autocorr']['presence'], signed: true, bound: $r['autocorr']['presence_bound'], label: 'Average autocorrelation of number presence by lag') ?>
+    </section>
+
+    <section class="wrap-wide euro-sec" id="montecarlo">
+        <h2><span>09</span> Monte Carlo comparison</h2>
+        <p class="muted"><?= $n($r['sims']) ?> random histories of the same length (<?= $n($r['simulated_draws']) ?> simulated draws) give the
+            distribution each statistic should have if the draw is fair. Highlighted bar = the real value.</p>
+        <div class="euro-mc">
+            <?php foreach (['chi2_nums' => 'χ² of numbers', 'entropy_nums' => 'Entropy of numbers', 'max_pair' => 'Most frequent pair',
+                               'quad_repeats' => 'Repeated groups of 4', 'overlap_mean' => 'Carry-over per draw', 'ljung_box' => 'Ljung–Box Q(20)'] as $k => $label): ?>
+                <figure>
+                    <?= $mcChart($mc[$k], $label) ?>
+                    <figcaption><strong><?= $label ?></strong> — real <?= $mc[$k]['observed'] ?>, simulated mean <?= $mc[$k]['mean'] ?></figcaption>
+                </figure>
+            <?php endforeach; ?>
+        </div>
+        <table class="euro-table">
+            <tr><th>Statistic</th><th>Real</th><th>Simulated 95% range</th><th>Share of simulations ≥ real</th></tr>
+            <?php foreach (['chi2_nums' => 'χ² numbers', 'chi2_stars' => 'χ² stars', 'entropy_nums' => 'Entropy numbers', 'entropy_stars' => 'Entropy stars',
+                               'max_count' => 'Hottest number', 'min_count' => 'Coldest number', 'max_pair' => 'Top pair', 'max_trio' => 'Top trio',
+                               'quad_repeats' => 'Repeated groups of 4', 'quint_repeats' => 'Repeated sets of 5', 'overlap_mean' => 'Carry-over per draw',
+                               'ljung_box' => 'Ljung–Box Q(20)'] as $k => $label): ?>
+                <tr><td><?= $label ?></td><td><?= $mc[$k]['observed'] ?></td><td><?= $mc[$k]['p5'] ?> – <?= $mc[$k]['p95'] ?></td>
+                    <td><?= $n($mc[$k]['p_upper'] * 100, 1) ?>%</td></tr>
+            <?php endforeach; ?>
+        </table>
+    </section>
+
+    <section class="wrap-wide euro-sec" id="bias">
+        <h2><span>10</span> Detecting significant bias</h2>
+        <p class="muted">Running many tests guarantees some low p-values by luck. The Holm–Bonferroni method controls that: a test only counts as
+            significant if it survives a threshold that tightens with the number of tests.</p>
+        <table class="euro-table">
+            <tr><th>Test</th><th>Statistic</th><th>p-value</th><th>Result</th></tr>
+            <?php foreach ($r['tests'] as $test): ?>
+                <tr><td><?= e($test['name']) ?></td><td><?= $test['stat'] ?></td><td><?= $pv($test['p']) ?></td>
+                    <td><?= $test['significant'] ? '<strong class="flag">Significant</strong>' : 'Consistent with chance' ?></td></tr>
+            <?php endforeach; ?>
+        </table>
+        <p>Individual numbers outside the Bonferroni limit (p &lt; 0.001):
+            <?= $r['bias']['numbers'] ? implode('', array_map($ball, $r['bias']['numbers'])) : '<strong>none</strong>' ?>.
+            Stars (p &lt; 0.0042): <?= $r['bias']['stars'] ? implode('', array_map(fn($s) => $ball($s, true), $r['bias']['stars'])) : '<strong>none</strong>' ?>.</p>
+        <p class="note">Lottery draws are independent: past results do not change the odds of any future key (1 in 139 838 160 for the jackpot).
+            This page is a statistics exercise, not betting advice. Play responsibly.</p>
+    </section>
+    <div class="page-end"></div>
+</article>

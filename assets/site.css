@@ -158,3 +158,57 @@ body.mce-content-body { max-width: 760px; margin: 0 auto; padding: 16px 22px !im
 .contact-errors p { margin: 2px 0; }
 .contact-done { background: var(--surface); border: 1px solid var(--volt); border-radius: var(--radius); padding: clamp(20px, 3vw, 32px); }
 .contact-done p { margin: 0; color: var(--muted); }
+
+/* Euromilhões */
+.euro .lead { font-size: 1.1rem; max-width: 62ch; margin: 14px 0 0; }
+.euro-top { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 18px; padding-top: 24px; }
+.euro .card:hover { transform: none; border-color: var(--line); }
+.euro .card h2 { margin: 0 0 8px; font-size: 1.35rem; }
+.euro .card p:last-child { margin-bottom: 0; }
+.verdict.ok { border-left: 4px solid var(--volt); }
+.verdict.alert { border-left: 4px solid #e5534b; }
+.euro .eyebrow { margin-bottom: 10px; }
+.balls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 10px; }
+.balls small { color: var(--muted); font-size: 0.78rem; margin: 0 8px 0 -2px; }
+.ball { display: inline-grid; place-items: center; width: 2.1em; height: 2.1em; border-radius: 50%; border: 1.5px solid var(--volt);
+    font: 600 0.9rem/1 var(--mono); color: var(--fg); flex: none; }
+.ball.star { background: var(--volt); color: var(--volt-ink); border-radius: 30%; }
+.euro .small { font-size: 0.85rem; }
+.euro-toc { display: flex; flex-wrap: wrap; gap: 6px 10px; padding-top: 28px; padding-bottom: 8px; position: sticky; top: 58px; z-index: 4;
+    background: color-mix(in srgb, var(--bg) 90%, transparent); backdrop-filter: blur(8px); }
+.euro-toc a { font: 0.78rem/1.4 var(--mono); color: var(--muted); text-decoration: none; border: 1px solid var(--line); border-radius: 99px; padding: 4px 10px; }
+.euro-toc a:hover { color: var(--volt); border-color: var(--volt); }
+.euro-sec { padding-top: clamp(36px, 5vw, 56px); scroll-margin-top: 110px; }
+.euro-sec > h2 { font-size: clamp(1.35rem, 3vw, 1.75rem); margin: 0 0 8px; display: flex; gap: 12px; align-items: baseline; }
+.euro-sec > h2 span { font: 0.85rem var(--mono); color: var(--volt); }
+.euro-sec h3 { font-size: 1.05rem; margin: 20px 0 8px; }
+.euro-sec > p { max-width: 80ch; }
+.euro-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr)); gap: 12px 36px; align-items: start; }
+.chart { display: block; width: 100%; height: auto; margin: 12px 0; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+.chart .bar { fill: color-mix(in srgb, var(--fg) 38%, transparent); }
+.chart .bar.mark { fill: var(--volt); }
+.chart .band { fill: color-mix(in srgb, var(--volt) 13%, transparent); }
+.chart .ref { stroke: var(--volt); stroke-width: 1.5; stroke-dasharray: 5 4; fill: none; }
+.chart .axis { stroke: var(--muted); stroke-width: 1; }
+.chart text, .heat text { font: 10px var(--mono); fill: var(--muted); }
+.chart.mini { margin: 0; }
+.heat { width: 100%; max-width: 520px; height: auto; }
+.heat-bg { fill: var(--surface); stroke: var(--line); }
+.heat .pos { fill: var(--volt); }
+.heat .neg { fill: #e5534b; }
+.euro-table { width: 100%; border-collapse: collapse; font-size: 0.93rem; margin: 10px 0 14px; }
+.euro-table th, .euro-table td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.euro-table th { font: 0.72rem/1.4 var(--mono); text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); }
+.euro-table td.balls { display: table-cell; }
+.euro-table td.balls .ball { margin-right: 4px; }
+.euro-table.cols { columns: 1; }
+.euro details { margin-top: 10px; }
+.euro summary { cursor: pointer; color: var(--volt); font-weight: 600; }
+.euro-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 14px; margin: 14px 0; }
+.euro-kpis b { display: block; font: 700 1.7rem/1.2 var(--mono); color: var(--strong); }
+.euro-kpis span { color: var(--muted); font-size: 0.88rem; }
+.euro-mc { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 18px; margin: 16px 0; }
+.euro-mc figure { margin: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+.euro-mc figcaption { font-size: 0.85rem; color: var(--muted); margin-top: 8px; }
+.flag { color: #e5534b; }
+.euro .note { border-left: 3px solid var(--volt); padding: 4px 0 4px 16px; color: var(--muted); margin-top: 24px; }

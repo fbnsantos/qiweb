@@ -26,6 +26,9 @@ function route_site(string $path): void
             header('Content-Type: text/plain; charset=utf-8');
             echo llms_txt();
             return;
+        case EURO_PATH:
+            euro_page();
+            return;
         case '/logo.png':
             serve_logo();
             return;
@@ -188,6 +191,9 @@ function sitemap_xml(): string
                 $out .= '<image:image><image:loc>' . xml(abs_url($src)) . '</image:loc></image:image>';
             }
             $out .= "</url>\n";
+        }
+        if (euro_public()) {
+            $out .= '  <url><loc>' . xml(abs_url(EURO_PATH)) . '</loc><lastmod>' . date('Y-m-d', (int) filemtime(EURO_RESULT)) . "</lastmod></url>\n";
         }
     }
     return $out . "</urlset>\n";
