@@ -101,7 +101,7 @@ ksort($nums);
     <nav class="wrap-wide euro-toc" aria-label="Sections">
         <a href="#frequency">Frequency</a><a href="#correlation">Correlations</a><a href="#pairs">Pairs &amp; trios</a>
         <a href="#gaps">Gaps</a><a href="#repeats">Repeats</a><a href="#entropy">Entropy</a><a href="#chi2">χ² uniformity</a>
-        <a href="#autocorr">Autocorrelation</a><a href="#montecarlo">Monte Carlo</a><a href="#bias">Bias</a>
+        <a href="#autocorr">Autocorrelation</a><a href="#montecarlo">Monte Carlo</a><a href="#bias">Bias</a><a href="#terrain">Impact terrain</a>
     </nav>
 
     <section class="wrap-wide euro-sec" id="frequency">
@@ -316,5 +316,46 @@ ksort($nums);
         <p class="note">Lottery draws are independent: past results do not change the odds of any future key (1 in 139 838 160 for the jackpot).
             This page is a statistics exercise, not betting advice. Play responsibly.</p>
     </section>
+
+    <section class="wrap-wide euro-sec" id="terrain" data-src="<?= EURO_PATH ?>/draws.json">
+        <h2><span>11</span> Impact terrain</h2>
+        <p class="muted">Every key is turned into points on a map. For the numbers, each ordered pair of balls (a, b) is a point on a 50×50
+            ground — 20 points per draw; for the stars, (s1, s2) on a 12×12 ground. Each draw strikes the ground at those points, and the
+            crater radius is the <strong>minimum distance between the current key and the previous one</strong>: keys that land close to the
+            last one leave pinpricks, keys that jump far away blast wide craters. Two decades of draws sculpt the landscape below.</p>
+        <p class="terrain-status muted">Loading draws…</p>
+        <div class="terrain-body" hidden>
+            <div class="terrain-controls">
+                <button type="button" class="button terrain-play">▶ Replay</button>
+                <input type="range" class="terrain-slider" min="0" max="1" value="1" aria-label="Number of draws applied">
+                <label>Speed <select class="terrain-speed"><option value="1">1 draw/frame</option><option value="4" selected>4 draws/frame</option><option value="20">20 draws/frame</option></select></label>
+                <label>View <select class="terrain-view"><option value="relief">Relief</option><option value="hits">Hit count</option></select></label>
+                <label>History <select class="terrain-source"><option value="real">Real draws</option><option value="random">Random draws</option></select></label>
+                <button type="button" class="terrain-reroll" title="Generate another random history">↻ New random</button>
+            </div>
+            <p class="terrain-info"></p>
+            <div class="terrain-maps">
+                <figure>
+                    <canvas data-map="nums" aria-label="Impact terrain of the numbers, 50 by 50"></canvas>
+                    <figcaption><strong>Numbers</strong> — x = first ball, y = second ball (mirrored across the diagonal, which no key can hit).</figcaption>
+                    <ul class="terrain-records" data-records="nums"></ul>
+                    <h3>Impact radius: real vs random</h3>
+                    <canvas class="terrain-hist" data-hist="nums" width="480" height="150" aria-label="Distribution of impact radii for numbers"></canvas>
+                    <p class="muted small">Bars: real draws · line: average of 30 random histories · <span data-mean="nums"></span></p>
+                </figure>
+                <figure>
+                    <canvas data-map="stars" aria-label="Impact terrain of the stars, 12 by 12"></canvas>
+                    <figcaption><strong>Stars</strong> — x = one star, y = the other (since <?= $date($r['star_from']) ?>).</figcaption>
+                    <ul class="terrain-records" data-records="stars"></ul>
+                    <h3>Impact radius: real vs random</h3>
+                    <canvas class="terrain-hist" data-hist="stars" width="480" height="150" aria-label="Distribution of impact radii for stars"></canvas>
+                    <p class="muted small">Bars: real draws · line: average of 30 random histories · <span data-mean="stars"></span></p>
+                </figure>
+            </div>
+            <p class="muted">Try switching to <em>Random draws</em>: if the real machine had a memory — avoiding or repeating the previous
+                key — the real radii would drift away from the random line and the real landscape would look different from simulated ones.</p>
+        </div>
+    </section>
+    <script src="/assets/euro-terrain.js?v=<?= filemtime(ROOT . '/assets/euro-terrain.js') ?>" defer></script>
     <div class="page-end"></div>
 </article>

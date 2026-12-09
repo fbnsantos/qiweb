@@ -710,3 +710,24 @@ function admin_euro(string $method): void
     $recent = db()->query('SELECT * FROM euro_draws ORDER BY date DESC LIMIT 10')->fetchAll();
     admin_render('euromilhoes', ['title' => 'Euromilhões', 'count' => euro_draw_count(), 'recent' => $recent, 'r' => euro_result()]);
 }
+
+/** Histórico compacto para o terreno de impactos: [data, n1..n5, s1, s2], do mais antigo para o mais recente. */
+function euro_draws_json(): void
+{
+    if (!euro_public()) {
+        not_found();
+        return;
+    }
+    $rows = db()->query('SELECT date, n1, n2, n3, n4, n5, s1, s2 FROM euro_draws ORDER BY date')->fetchAll(PDO::FETCH_NUM);
+    $etag = '"' . md5(count($rows) . '|' . ($rows ? end($rows)[0] : '')) . '"';
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: public, max-age=3600');
+    header('ETag: ' . $etag);
+    header('X-Robots-Tag: noindex');
+    if (($_SERVER['HTTP_IF_NONE_MATCH'] ?? '') === $etag) {
+        http_response_code(304);
+        return;
+    }
+    echo json_encode(['star_from' => EURO_STAR_ERAS[2][0],
+        'draws' => array_map(fn($r) => [$r[0], ...array_map('intval', array_slice($r, 1))], $rows)]);
+}

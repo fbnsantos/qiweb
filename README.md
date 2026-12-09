@@ -49,7 +49,10 @@ frequências de números e estrelas (estrelas só desde 27/09/2016, quando passa
 números, pares e trios, intervalos entre saídas (χ² contra a lei geométrica), chaves repetidas completas e parciais,
 entropia e teste de sequências, χ² de uniformidade, autocorrelação (Ljung–Box), comparação com histórias simuladas
 por Monte Carlo (1 000 histórias ≈ 3 milhões de sorteios, ~10 s) e deteção de enviesamentos com correção de
-Holm-Bonferroni. As chaves não se atualizam sozinhas: use "Atualizar chaves" depois dos sorteios de terça e sexta.
+Holm-Bonferroni. No fim, um "terreno de impactos" animado (`assets/euro-terrain.js`, a partir de
+`/euromilhoes/draws.json`): cada chave atinge um mapa 50×50 (pares de números) e 12×12 (estrelas) com crateras de
+raio igual à distância mínima à chave anterior; dá para repetir a história, comparar com sorteios aleatórios e ver os
+recordes. As chaves não se atualizam sozinhas: use "Atualizar chaves" depois dos sorteios de terça e sexta.
 
 ## Arrancar localmente
 
