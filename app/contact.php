@@ -110,11 +110,10 @@ function contact_submit(): void
 function contact_notify(array $c): void
 {
     $to = setting('contact_email');
-    if (!filter_var($to, FILTER_VALIDATE_EMAIL) || !function_exists('mail')) {
+    if (!filter_var($to, FILTER_VALIDATE_EMAIL)) {
         return;
     }
     $clean = fn(string $s) => trim(preg_replace('/[\r\n]+/', ' ', $s) ?? '');
-    $host = preg_replace('/^www\./', '', (string) (parse_url(base_url(), PHP_URL_HOST) ?: 'localhost'));
     $body = "New enquiry from the website\n\n"
         . 'Name: ' . $clean($c['name']) . "\n"
         . 'Email: ' . $clean($c['email']) . "\n"
@@ -122,14 +121,7 @@ function contact_notify(array $c): void
         . 'Topic: ' . (CONTACT_TOPICS[$c['topic']] ?? $c['topic']) . "\n\n"
         . $c['message'] . "\n\n"
         . abs_url('/admin/contacts') . "\n";
-    $headers = "From: " . $clean(setting('site_name', 'Website')) . " <no-reply@$host>\r\n"
-        . 'Reply-To: ' . $clean($c['email']) . "\r\n"
-        . "Content-Type: text/plain; charset=UTF-8\r\n";
-    try {
-        @mail($to, '=?UTF-8?B?' . base64_encode('[' . setting('site_name') . '] ' . $clean($c['name'])) . '?=', $body, $headers);
-    } catch (Throwable $e) {
-        error_log('Aviso de contacto: ' . $e->getMessage());
-    }
+    site_mail($to, '[' . setting('site_name') . '] ' . $clean($c['name']), $body, $c['email']);
 }
 
 function new_contacts_count(): int

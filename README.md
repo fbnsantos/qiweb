@@ -94,6 +94,9 @@ Fase 1 (feita): contas, dispositivos, aprovação, presença, sinalização, SDK
 dispositivos **do mesmo utilizador e da mesma app**. Próximas fases: partilhas entre utilizadores, ficheiros ZIP entre dispositivos,
 relay TURN e créditos, portal de programadores.
 
+**Email:** os códigos de entrada saem pelo SMTP configurado em Definições → Email (conta de email do cPanel; há um botão de teste
+e o resultado do último envio fica à vista). Sem SMTP usa o `mail()` do PHP, que em muitos alojamentos não entrega.
+
 Notas: a sinalização usa *polling* HTTP (2 s; 0,6 s enquanto uma ligação abre), por isso funciona em qualquer alojamento PHP.
 Sem servidor TURN, ligações entre redes muito restritivas (algumas redes móveis e de empresa) podem falhar. Em desenvolvimento
 (`php -S`) o código de entrada aparece já preenchido, porque não há email. Corra o servidor de desenvolvimento com um só processo:

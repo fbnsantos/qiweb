@@ -452,6 +452,26 @@ const SETTING_FIELDS = ['site_name', 'site_lang', 'footer_text', 'footer_links',
 
 function admin_settings(string $method): void
 {
+    if ($method === 'POST' && ($_POST['form'] ?? '') === 'mail') {
+        setting_set('mail_from', filter_var(trim((string) ($_POST['mail_from'] ?? '')), FILTER_VALIDATE_EMAIL) ?: '');
+        setting_set('mail_from_name', mb_substr(trim((string) ($_POST['mail_from_name'] ?? '')), 0, 80));
+        setting_set('smtp_host', preg_replace('/[^a-z0-9.-]/i', '', (string) ($_POST['smtp_host'] ?? '')) ?? '');
+        setting_set('smtp_port', (string) max(1, min(65535, (int) ($_POST['smtp_port'] ?? 465))));
+        setting_set('smtp_secure', in_array($_POST['smtp_secure'] ?? '', ['ssl', 'tls', 'none'], true) ? $_POST['smtp_secure'] : 'ssl');
+        setting_set('smtp_user', trim((string) ($_POST['smtp_user'] ?? '')));
+        if ((string) ($_POST['smtp_pass'] ?? '') !== '') { // vazio = manter a atual
+            setting_set('smtp_pass', (string) $_POST['smtp_pass']);
+        }
+        if (isset($_POST['test'])) {
+            $to = trim((string) ($_POST['test_to'] ?? ''));
+            $ok = site_mail($to, 'Teste de email — ' . setting('site_name'), "Se recebeu esta mensagem, o envio de email do site está a funcionar.\n\n" . abs_url('/admin/settings') . "\n");
+            $last = json_decode(setting('mail_last'), true) ?: [];
+            flash($ok ? "Email de teste enviado para $to. Confirme a caixa de entrada (e o spam)." : 'O envio falhou: ' . ($last['msg'] ?? 'erro desconhecido'), $ok ? 'ok' : 'error');
+        } else {
+            flash('Definições de email guardadas.');
+        }
+        redirect('/admin/settings#email');
+    }
     if ($method === 'POST') {
         foreach (SETTING_FIELDS as $k) {
             $v = trim((string) ($_POST[$k] ?? ''));

@@ -331,19 +331,9 @@ function qilink_ice_servers(): array
 
 function qilink_send_code(string $email, string $code): bool
 {
-    if (!function_exists('mail')) {
-        return false;
-    }
-    $host = preg_replace('/^www\./', '', (string) (parse_url(base_url(), PHP_URL_HOST) ?: 'localhost'));
     $body = "Your QiLink sign-in code is:\n\n    $code\n\nIt expires in 15 minutes. If you did not ask for it, ignore this email.\n\n"
         . abs_url(QILINK_PATH) . "\n";
-    $headers = "From: QiLink <no-reply@$host>\r\nContent-Type: text/plain; charset=UTF-8\r\n";
-    try {
-        return @mail($email, "QiLink code: $code", $body, $headers);
-    } catch (Throwable $e) {
-        error_log('QiLink email: ' . $e->getMessage());
-        return false;
-    }
+    return site_mail($email, "QiLink code: $code", $body);
 }
 
 function qilink_cleanup(): void

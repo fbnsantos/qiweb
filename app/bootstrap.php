@@ -19,6 +19,7 @@ require __DIR__ . '/theme.php';
 require __DIR__ . '/media.php';
 require __DIR__ . '/geoip.php';
 require __DIR__ . '/stats.php';
+require __DIR__ . '/mail.php';
 require __DIR__ . '/contact.php';
 require __DIR__ . '/seo.php';
 require __DIR__ . '/euro.php';

@@ -52,6 +52,10 @@
         email = $('#email').value.trim().toLowerCase();
         try {
             const r = await api('/login', { email });
+            if (!r.sent && !r.dev_code) {
+                show($('#login-error'), 'We could not send the email right now. Please try again later, or tell the site owner (the email service may not be set up).');
+                return;
+            }
             $('#code-to').textContent = email;
             $('#login-email').hidden = true;
             $('#login-code').hidden = false;
