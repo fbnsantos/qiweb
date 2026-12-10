@@ -1,0 +1,386 @@
+/*
+ * QiLink SDK — ligações diretas (peer-to-peer) entre dispositivos e apps, sem servidor de dados.
+ *
+ *   const qi = await QiLink.init({ appId: 'my-app', name: 'Laptop' });
+ *   qi.on('pairing', ({ code, url }) => …);      // primeira vez: o utilizador aprova este dispositivo na PWA QiLink
+ *   qi.on('peers', (peers) => …);                // os seus outros dispositivos nesta app (online/offline)
+ *   qi.on('connection', (conn) => …);            // outro dispositivo ligou-se a este
+ *   const conn = await qi.connect(peerId);        // ligação direta e cifrada (WebRTC)
+ *   conn.on('message', (data) => …); conn.send({ hello: 'world' });
+ *
+ * O servidor QiLink só guarda a chave pública deste dispositivo e passa as mensagens curtas de sinalização
+ * (assinadas com a chave privada, que nunca sai do dispositivo). Os dados vão de dispositivo para dispositivo.
+ */
+(function (global) {
+    'use strict';
+
+    const SCRIPT = document.currentScript && document.currentScript.src;
+    const DEFAULT_SERVER = SCRIPT ? new URL('.', SCRIPT).href.replace(/\/$/, '') : location.origin + '/qilink';
+
+    /* ---------- Pequenos utilitários ---------- */
+
+    class Emitter {
+        constructor() { this._h = {}; }
+        on(ev, fn) { (this._h[ev] ||= new Set()).add(fn); return () => this.off(ev, fn); }
+        off(ev, fn) { this._h[ev]?.delete(fn); }
+        emit(ev, ...a) { for (const fn of [...(this._h[ev] || [])]) { try { fn(...a); } catch (e) { console.error(e); } } }
+    }
+
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const unb64url = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - s.length % 4) % 4)), (c) => c.charCodeAt(0));
+    const enc = new TextEncoder();
+    const ECDSA = { name: 'ECDSA', namedCurve: 'P-256' };
+    const SIGN = { name: 'ECDSA', hash: 'SHA-256' };
+
+    /** Guarda o estado (incluindo a chave privada, não exportável) no IndexedDB deste browser. */
+    const store = {
+        db: null,
+        async open() {
+            if (this.db) return this.db;
+            this.db = await new Promise((res, rej) => {
+                const r = indexedDB.open('qilink', 1);
+                r.onupgradeneeded = () => r.result.createObjectStore('state');
+                r.onsuccess = () => res(r.result);
+                r.onerror = () => rej(r.error);
+            });
+            return this.db;
+        },
+        async get(k) {
+            const db = await this.open();
+            return new Promise((res, rej) => { const r = db.transaction('state').objectStore('state').get(k); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+        },
+        async set(k, v) {
+            const db = await this.open();
+            return new Promise((res, rej) => { const t = db.transaction('state', 'readwrite'); t.objectStore('state').put(v, k); t.oncomplete = () => res(); t.onerror = () => rej(t.error); });
+        },
+        async del(k) {
+            const db = await this.open();
+            return new Promise((res) => { const t = db.transaction('state', 'readwrite'); t.objectStore('state').delete(k); t.oncomplete = () => res(); });
+        },
+    };
+
+    function defaultName() {
+        const ua = navigator.userAgent;
+        const os = /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS' : /Windows/.test(ua) ? 'Windows' : /Mac OS/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : 'device';
+        const br = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
+        return `${br} on ${os}`;
+    }
+
+    /* ---------- Ligação direta a outro dispositivo ---------- */
+
+    class Connection extends Emitter {
+        constructor(qi, peer, polite) {
+            super();
+            this.qi = qi;
+            this.peer = peer;            // { id, name, … }
+            this.polite = polite;        // em caso de colisão de ofertas, o "educado" cede
+            this.state = 'connecting';
+            this.makingOffer = false;
+            this.pc = new RTCPeerConnection({ iceServers: qi.iceServers });
+            this.pc.onicecandidate = (e) => e.candidate && qi._signal(peer.id, { type: 'ice', candidate: e.candidate.toJSON() });
+            this.pc.onconnectionstatechange = () => {
+                const s = this.pc.connectionState;
+                if (s === 'failed' || s === 'closed') this._closed(s === 'failed' ? 'Could not connect (no direct route; a relay arrives in phase 4).' : null);
+            };
+            this.pc.ondatachannel = (e) => this._channel(e.channel);
+        }
+
+        async _start() {
+            this._channel(this.pc.createDataChannel('qilink', { ordered: true }));
+            await this._offer();
+        }
+
+        async _offer() {
+            this.makingOffer = true;
+            try {
+                await this.pc.setLocalDescription();
+                await this.qi._signal(this.peer.id, await this.qi._signed('offer', this.pc.localDescription));
+            } finally {
+                this.makingOffer = false;
+            }
+        }
+
+        _channel(ch) {
+            this.channel = ch;
+            ch.binaryType = 'arraybuffer';
+            ch.onopen = () => { this.state = 'open'; this.emit('open'); };
+            ch.onclose = () => this._closed();
+            ch.onmessage = (e) => {
+                let d = e.data;
+                if (typeof d === 'string' && d.startsWith('{"$j":')) { try { d = JSON.parse(d).$j; } catch (_) { /* texto normal */ } }
+                this.emit('message', d);
+            };
+        }
+
+        async _handle(msg) {
+            const pc = this.pc;
+            if (msg.type === 'offer' || msg.type === 'answer') {
+                if (!(await this.qi._verify(this.peer, msg))) {
+                    console.warn('QiLink: signature check failed, message ignored');
+                    return;
+                }
+                const collision = msg.type === 'offer' && (this.makingOffer || pc.signalingState !== 'stable');
+                if (collision && !this.polite) return;
+                await pc.setRemoteDescription({ type: msg.type, sdp: msg.sdp });
+                if (msg.type === 'offer') {
+                    await pc.setLocalDescription();
+                    await this.qi._signal(this.peer.id, await this.qi._signed('answer', pc.localDescription));
+                }
+                for (const c of this._pending || []) await pc.addIceCandidate(c).catch(() => {});
+                this._pending = null;
+            } else if (msg.type === 'ice') {
+                if (!pc.remoteDescription) (this._pending ||= []).push(msg.candidate);
+                else await pc.addIceCandidate(msg.candidate).catch(() => {});
+            } else if (msg.type === 'bye') {
+                this._closed();
+            }
+        }
+
+        /** Envia texto, ArrayBuffer/Blob ou qualquer objeto (convertido em JSON). */
+        send(data) {
+            if (this.state !== 'open') throw new Error('Connection is not open');
+            if (typeof data === 'string' || data instanceof ArrayBuffer || ArrayBuffer.isView(data) || data instanceof Blob) this.channel.send(data);
+            else this.channel.send(JSON.stringify({ $j: data }));
+        }
+
+        /** Por onde passam os dados: 'host' (mesma rede), 'srflx'/'prflx' (direto pela internet) ou 'relay'. */
+        async route() {
+            const stats = await this.pc.getStats();
+            let pair = null;
+            stats.forEach((s) => { if (s.type === 'transport' && s.selectedCandidatePairId) pair = stats.get(s.selectedCandidatePairId); });
+            if (!pair) stats.forEach((s) => { if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') pair = s; });
+            if (!pair) return null;
+            const local = stats.get(pair.localCandidateId), remote = stats.get(pair.remoteCandidateId);
+            return { local: local?.candidateType, remote: remote?.candidateType, protocol: local?.protocol, rtt: pair.currentRoundTripTime };
+        }
+
+        close() {
+            if (this.state === 'closed') return;
+            this.qi._signal(this.peer.id, { type: 'bye' }).catch(() => {});
+            this._closed();
+        }
+
+        _closed(reason) {
+            if (this.state === 'closed') return;
+            this.state = 'closed';
+            try { this.pc.close(); } catch (_) { /* já fechada */ }
+            this.qi._conns.delete(this.peer.id);
+            this.emit('close', reason || null);
+        }
+    }
+
+    /* ---------- Cliente ---------- */
+
+    class QiLink extends Emitter {
+        static async init(opts) {
+            const qi = new QiLink(opts);
+            await qi._boot();
+            return qi;
+        }
+
+        constructor({ appId, name, server, profile = '' } = {}) {
+            super();
+            if (!appId) throw new Error('QiLink.init: appId is required');
+            this.appId = appId;
+            this.server = (server || DEFAULT_SERVER).replace(/\/$/, '');
+            this.key = `${this.server}|${appId}|${profile}`;
+            this.name = name || defaultName();
+            this.peers = [];
+            this.me = null;
+            this.status = 'starting';
+            this._conns = new Map();
+            this._stopped = false;
+        }
+
+        async _api(path, body, auth = true) {
+            const headers = { 'Content-Type': 'application/json' };
+            if (auth && this.state?.token) headers.Authorization = 'Bearer ' + this.state.token;
+            const res = await fetch(this.server + '/api' + path, {
+                method: body === undefined ? 'GET' : 'POST', headers, body: body === undefined ? undefined : JSON.stringify(body),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                const err = new Error(data.error || res.statusText);
+                err.status = res.status;
+                throw err;
+            }
+            return data;
+        }
+
+        async _boot() {
+            this.state = (await store.get(this.key)) || {};
+            if (!this.state.keys) {
+                this.state.keys = await crypto.subtle.generateKey(ECDSA, false, ['sign', 'verify']);
+                await store.set(this.key, this.state);
+            }
+            const cfg = await this._api('/config', undefined, false);
+            this.iceServers = cfg.ice_servers;
+            this.managerUrl = cfg.manager;
+            this._loop();
+        }
+
+        _setStatus(s) {
+            if (this.status === s) return;
+            this.status = s;
+            this.emit('status', s);
+        }
+
+        /** Primeira vez: pede emparelhamento e espera que o utilizador o aprove na PWA QiLink. */
+        async _pair() {
+            const jwk = await crypto.subtle.exportKey('jwk', this.state.keys.publicKey);
+            const p = await this._api('/pair', { app_id: this.appId, name: this.name, public_key: { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y } }, false);
+            this._setStatus('pairing');
+            this.pairing = { code: p.code, url: p.approve_url, expiresIn: p.expires_in };
+            this.emit('pairing', this.pairing);
+            const until = Date.now() + p.expires_in * 1000;
+            while (!this._stopped && Date.now() < until) {
+                await sleep(2000);
+                const r = await this._api('/pair/poll', { pairing: p.pairing, secret: p.secret }, false).catch(() => ({ status: 'pending' }));
+                if (r.status === 'approved') {
+                    Object.assign(this.state, { device: r.device, token: r.token });
+                    await store.set(this.key, this.state);
+                    this.pairing = null;
+                    return true;
+                }
+                if (r.status === 'expired') break;
+            }
+            return false;
+        }
+
+        /** Token expirado: prova que tem a chave privada assinando um desafio. */
+        async _reauth() {
+            const { nonce } = await this._api('/auth/challenge', { device: this.state.device }, false);
+            const sig = await crypto.subtle.sign(SIGN, this.state.keys.privateKey, enc.encode('qilink-auth:' + nonce));
+            const { token } = await this._api('/auth/token', { device: this.state.device, nonce, signature: b64url(sig) }, false);
+            this.state.token = token;
+            await store.set(this.key, this.state);
+        }
+
+        async _authed(fn) {
+            try {
+                return await fn();
+            } catch (e) {
+                if (e.status === 401 && this.state.device) {
+                    // Token expirado ou apagado: renova com a chave. Se o dispositivo foi revogado, a renovação dá 403.
+                    try { await this._reauth(); } catch (e2) { if (e2.status === 403) await this._revoked(); throw e2; }
+                    return fn();
+                }
+                if (e.status === 403) await this._revoked();
+                throw e;
+            }
+        }
+
+        async _revoked() {
+            for (const c of this._conns.values()) c._closed('This device was revoked.');
+            delete this.state.device;
+            delete this.state.token;
+            await store.set(this.key, this.state);
+            this._setStatus('revoked');
+            this.emit('revoked');
+        }
+
+        async _loop() {
+            let lastPeers = 0;
+            while (!this._stopped) {
+                try {
+                    if (!this.state.device) {
+                        if (!(await this._pair())) { this.emit('pairing', null); await sleep(1000); }
+                        continue;
+                    }
+                    if (Date.now() - lastPeers > 5000) {
+                        const r = await this._authed(() => this._api('/peers'));
+                        this.me = r.me;
+                        this.peers = r.peers;
+                        lastPeers = Date.now();
+                        if (this.status !== 'ready') { this._setStatus('ready'); this.emit('ready', this.me); }
+                        this.emit('peers', this.peers);
+                    }
+                    const { signals } = await this._authed(() => this._api('/signals'));
+                    for (const s of signals) await this._incoming(s.from, s.data).catch((e) => console.warn('QiLink:', e));
+                    // Mais depressa enquanto há ligações a abrir.
+                    const busy = [...this._conns.values()].some((c) => c.state === 'connecting');
+                    await sleep(busy || signals.length ? 600 : 2000);
+                } catch (e) {
+                    if (e.status === 403 && !this.state.device) continue; // revogado: volta a pedir emparelhamento
+                    this._setStatus('offline');
+                    this.emit('error', e);
+                    await sleep(4000);
+                }
+            }
+        }
+
+        async _incoming(from, msg) {
+            if (!msg || !msg.type) return;
+            let conn = this._conns.get(from);
+            if (!conn) {
+                if (msg.type !== 'offer') return;
+                const peer = this.peers.find((p) => p.id === from) || (await this._refreshPeers()).find((p) => p.id === from);
+                if (!peer) return;
+                conn = new Connection(this, peer, this.state.device > from);
+                this._conns.set(from, conn);
+                this.emit('connection', conn);
+            }
+            await conn._handle(msg);
+        }
+
+        async _refreshPeers() {
+            const r = await this._authed(() => this._api('/peers'));
+            this.peers = r.peers;
+            this.emit('peers', this.peers);
+            return this.peers;
+        }
+
+        _signal(to, data) {
+            return this._authed(() => this._api('/signal', { to, data }));
+        }
+
+        /** Oferta/resposta assinada: o outro lado confirma que vem mesmo deste dispositivo. */
+        async _signed(type, desc) {
+            const sig = await crypto.subtle.sign(SIGN, this.state.keys.privateKey, enc.encode(`qilink-sdp:${type}:${this.state.device}:${desc.sdp}`));
+            return { type, sdp: desc.sdp, sig: b64url(sig) };
+        }
+
+        async _verify(peer, msg) {
+            if (!msg.sig || !peer.public_key) return false;
+            peer._key ||= await crypto.subtle.importKey('jwk', peer.public_key, ECDSA, false, ['verify']);
+            return crypto.subtle.verify(SIGN, peer._key, unb64url(msg.sig), enc.encode(`qilink-sdp:${msg.type}:${peer.id}:${msg.sdp}`));
+        }
+
+        /** Abre uma ligação direta a outro dispositivo; resolve quando o canal de dados abre. */
+        async connect(peerId, { timeout = 25000 } = {}) {
+            if (!this.state.device) throw new Error('This device is not paired yet');
+            const existing = this._conns.get(peerId);
+            if (existing && existing.state === 'open') return existing;
+            const peer = this.peers.find((p) => p.id === peerId) || (await this._refreshPeers()).find((p) => p.id === peerId);
+            if (!peer) throw new Error('Unknown device');
+            const conn = existing || new Connection(this, peer, this.state.device > peerId);
+            if (!existing) {
+                this._conns.set(peerId, conn);
+                await conn._start();
+            }
+            await new Promise((res, rej) => {
+                const t = setTimeout(() => { conn.close(); rej(new Error('Timed out: is the other device online?')); }, timeout);
+                conn.on('open', () => { clearTimeout(t); res(); });
+                conn.on('close', (reason) => { clearTimeout(t); rej(new Error(reason || 'Connection closed')); });
+            });
+            return conn;
+        }
+
+        get device() { return this.state?.device || null; }
+        connections() { return [...this._conns.values()]; }
+
+        /** Esquece este dispositivo neste browser (o utilizador pode revogá-lo na PWA). */
+        async forget() {
+            this.stop();
+            await store.del(this.key);
+        }
+
+        stop() {
+            this._stopped = true;
+            for (const c of this._conns.values()) c.close();
+        }
+    }
+
+    global.QiLink = QiLink;
+})(typeof window !== 'undefined' ? window : globalThis);

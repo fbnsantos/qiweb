@@ -31,6 +31,7 @@ config.php       ← configuração e segredos (copiar de config.sample.php; for
 | Aspeto | Tema do site: **Escuro** (o original), **Claro** (brancos e cinzentos) ou **Personalizado** (cores, tipo de letra, cantos e grelha do topo à escolha) |
 | Estatísticas | Visualizações e visitantes por dia, páginas mais vistas, origens, países, dispositivos, robôs, erros 404 |
 | Euromilhões | Atualizar as chaves (JSON da [euromilhoes-api](https://github.com/LDinisPT/euromilhoes-api)), forçar a análise, escolher o n.º de simulações Monte Carlo e ligar/desligar a página pública `/euromilhoes` |
+| QiLink | Apps peer-to-peer: apps registadas e origens, utilizadores, dispositivos, STUN e limites (ver [QiLink](#qilink-qilink)) |
 | Imagens | Biblioteca de imagens e PDF |
 | Definições | Nome e idioma do site, rodapé, email de aviso de contactos |
 | Atualizar (git) | `git fetch` + `git reset --hard origin/main`: põe o servidor igual ao GitHub |
@@ -58,6 +59,45 @@ Há um segundo mapa, por número de ordem da chave (1-2-3-4-5 = 0 … 46-47-48-4
 quadrado de 1456×1456; estrelas: 66 pares num 9×9), com a mesma análise (terreno em blocos de 28×28 no servidor). Por fim, dois modelos de machine learning em PHP
 (processo de impactos tipo Hawkes nas 8×8 zonas do mapa por número de ordem e regressão logística por número), treinados
 nos primeiros 60 % dos sorteios e avaliados nos restantes, que nunca viram, contra o acaso. As chaves não se atualizam sozinhas: use "Atualizar chaves" depois dos sorteios de terça e sexta.
+
+## QiLink (`/qilink`)
+
+Diretório e sinalização para apps peer-to-peer. O site **não guarda dados das apps nem ficheiros**: só contas (email),
+dispositivos aprovados com as suas chaves públicas, e passa as mensagens curtas que dois dispositivos trocam para abrirem
+uma ligação direta (WebRTC). Depois os dados vão de dispositivo para dispositivo, cifrados.
+
+| Endereço | O que é |
+|---|---|
+| `/qilink` | PWA de gestão: entrar com o email (código de 6 algarismos por email), aprovar dispositivos/apps, mudar o nome, revogar |
+| `/qilink/demo` | App de demonstração: chat direto entre dois dispositivos seus (`?profile=2` simula um segundo dispositivo no mesmo browser) |
+| `/qilink/sdk.js` | SDK para programadores (ver abaixo) |
+| `/qilink/api/…` | API JSON usada pela PWA e pelo SDK |
+| `/admin/qilink` | Backoffice: apps registadas e origens autorizadas, utilizadores (bloquear), dispositivos (revogar), STUN, limite de dispositivos |
+
+**Como um dispositivo entra:** o SDK gera um par de chaves ECDSA P-256 no browser (a privada não é exportável e fica no IndexedDB),
+pede emparelhamento e mostra um código `ABCD-EFGH`. O utilizador aprova-o na PWA. O dispositivo recebe um token de 30 dias e,
+quando expira, renova-o assinando um desafio com a sua chave. As ofertas WebRTC também vão assinadas, e o outro lado verifica-as.
+
+```html
+<script src="https://qivolt.com/qilink/sdk.js"></script>
+<script>
+  const qi = await QiLink.init({ appId: 'my-app' });          // registe a app em /admin/qilink (com a origem, se for outro site)
+  qi.on('pairing', ({ code, url }) => …);                       // mostrar o código / link para aprovar
+  qi.on('peers', (peers) => …);                                 // outros dispositivos do mesmo utilizador nesta app
+  qi.on('connection', (conn) => conn.on('message', console.log));
+  const conn = await qi.connect(peers[0].id);                    // ligação direta
+  conn.send({ hello: 'world' });                                // texto, objetos (JSON) ou binário
+</script>
+```
+
+Fase 1 (feita): contas, dispositivos, aprovação, presença, sinalização, SDK e backoffice. Nesta fase cada dispositivo só vê os
+dispositivos **do mesmo utilizador e da mesma app**. Próximas fases: partilhas entre utilizadores, ficheiros ZIP entre dispositivos,
+relay TURN e créditos, portal de programadores.
+
+Notas: a sinalização usa *polling* HTTP (2 s; 0,6 s enquanto uma ligação abre), por isso funciona em qualquer alojamento PHP.
+Sem servidor TURN, ligações entre redes muito restritivas (algumas redes móveis e de empresa) podem falhar. Em desenvolvimento
+(`php -S`) o código de entrada aparece já preenchido, porque não há email. Corra o servidor de desenvolvimento com um só processo:
+o SQLite numa pasta do Windows acedida pelo WSL não bloqueia bem entre processos.
 
 ## Arrancar localmente
 

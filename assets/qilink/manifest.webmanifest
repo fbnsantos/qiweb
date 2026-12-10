@@ -1,0 +1,13 @@
+{
+  "name": "QiLink",
+  "short_name": "QiLink",
+  "description": "Manage your devices and apps and the direct connections between them.",
+  "start_url": "/qilink",
+  "scope": "/qilink",
+  "display": "standalone",
+  "background_color": "#0b0f0e",
+  "theme_color": "#0b0f0e",
+  "icons": [
+    { "src": "/qilink/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

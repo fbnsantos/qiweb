@@ -120,6 +120,7 @@ function migrate(PDO $pdo): void
             $pdo->exec("ALTER TABLE pages ADD COLUMN $col INTEGER NOT NULL DEFAULT 0");
         }
     }
+    qilink_migrate($pdo);
 }
 
 /**

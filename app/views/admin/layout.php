@@ -9,6 +9,7 @@ $nav = [
     '/admin/stats' => 'Estatísticas',
     '/admin/seo' => 'SEO',
     '/admin/euromilhoes' => 'Euromilhões',
+    '/admin/qilink' => 'QiLink',
     '/admin/media' => 'Imagens',
     '/admin/settings' => 'Definições',
     '/admin/update' => 'Atualizar (git)',

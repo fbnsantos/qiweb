@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex">
+    <meta name="theme-color" content="#0b0f0e">
+    <title>QiLink — your devices and apps</title>
+    <link rel="manifest" href="/qilink/manifest.webmanifest">
+    <link rel="icon" href="/qilink/icon.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="/qilink/icon.svg">
+    <link rel="stylesheet" href="/qilink/qilink.css?v={{v}}">
+</head>
+<body>
+<header>
+    <img src="/qilink/icon.svg" alt="">
+    <h1>QiLink</h1>
+    <span class="who" id="who"></span>
+    <button class="small" id="logout" hidden>Sign out</button>
+</header>
+<main>
+    <!-- Entrar: email → código -->
+    <section class="card" id="login" hidden>
+        <h2>Sign in</h2>
+        <p class="muted">QiLink lets your apps and devices find each other and talk directly, without a server in the middle.
+            Your email is your username: we send you a 6-digit code, no password needed.</p>
+        <form id="login-email">
+            <label for="email">Email</label>
+            <div class="row"><input id="email" type="email" required autocomplete="email" placeholder="you@example.com"><button class="primary">Send code</button></div>
+        </form>
+        <form id="login-code" hidden>
+            <label for="code">Code sent to <b id="code-to"></b></label>
+            <div class="row"><input id="code" class="code-input" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required><button class="primary">Sign in</button></div>
+            <p class="hint"><a href="#" id="login-back">Use another email</a></p>
+        </form>
+        <p class="error" id="login-error" hidden></p>
+    </section>
+
+    <div id="app" hidden>
+        <!-- Aprovar um dispositivo/app novo -->
+        <section class="card pair-box">
+            <h2>Add a device or app</h2>
+            <p class="muted">An app that wants to join shows an 8-character code. Type it here (or open the link the app shows) to approve it.</p>
+            <form id="pair-form">
+                <div class="row"><input id="pair-code" class="code-input" maxlength="9" placeholder="ABCD-EFGH" autocomplete="off" required><button>Check</button></div>
+            </form>
+            <div id="pair-info" class="pair-info" hidden></div>
+            <p class="error" id="pair-error" hidden></p>
+        </section>
+
+        <!-- Os seus dispositivos -->
+        <section class="card">
+            <h2>Your devices and apps</h2>
+            <div id="devices"></div>
+            <p class="hint">Devices of the same app can connect directly to each other. Revoke a device you lost or no longer use:
+                it stops being able to find or reach your other devices.</p>
+        </section>
+    </div>
+</main>
+<script src="/qilink/manager.js?v={{v}}"></script>
+</body>
+</html>

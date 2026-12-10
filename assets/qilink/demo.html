@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex">
+    <title>QiLink demo — direct chat between your devices</title>
+    <link rel="icon" href="/qilink/icon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/qilink/qilink.css?v={{v}}">
+</head>
+<body>
+<header>
+    <img src="/qilink/icon.svg" alt="">
+    <h1>QiLink demo</h1>
+    <span class="who" id="me"></span>
+</header>
+<main>
+    <section class="card">
+        <p class="muted">A tiny app built with the QiLink SDK. Open it on two of your devices (or two browsers), approve both in
+            <a href="/qilink" target="_blank">QiLink</a>, and chat directly between them: the messages never touch the server.
+            Testing on one computer? Add <code>?profile=2</code> to the address to get a second, separate device.</p>
+        <p id="status" class="muted">Starting…</p>
+        <div id="pairing" hidden>
+            <p>Approve this device in QiLink with the code:</p>
+            <p class="big-code" id="pair-code"></p>
+            <p><a class="btn primary" id="pair-link" target="_blank">Open QiLink to approve</a></p>
+        </div>
+    </section>
+
+    <section class="card" id="peers-card" hidden>
+        <h2>Your other devices in this app</h2>
+        <ul class="devices" id="peers"></ul>
+    </section>
+
+    <section class="card" id="chat" hidden>
+        <h2>Chat with <span id="chat-with"></span> <span class="hint" id="route"></span></h2>
+        <div class="log" id="log"></div>
+        <form class="row" id="send"><input id="msg" autocomplete="off" placeholder="Message"><button class="primary">Send</button></form>
+    </section>
+</main>
+<script src="/qilink/sdk.js?v={{v}}"></script>
+<script>
+(async () => {
+    const $ = (s) => document.querySelector(s);
+    const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const profile = new URLSearchParams(location.search).get('profile') || '';
+    let conn = null;
+
+    const log = (html, cls = '') => {
+        $('#log').insertAdjacentHTML('beforeend', `<p class="${cls}">${html}</p>`);
+        $('#log').scrollTop = $('#log').scrollHeight;
+    };
+    const ROUTES = { host: 'same network', srflx: 'direct over the internet', prflx: 'direct over the internet', relay: 'through a relay' };
+
+    function attach(c) {
+        conn = c;
+        $('#chat').hidden = false;
+        $('#chat-with').textContent = c.peer.name;
+        $('#route').textContent = '· connecting…';
+        $('#log').innerHTML = '';
+        const opened = async () => {
+            log('Connected directly. Messages from now on go device to device.', 'sys');
+            const r = await c.route();
+            $('#route').textContent = r ? `· ${ROUTES[r.local] || r.local}${r.rtt ? ` · ${Math.round(r.rtt * 1000)} ms` : ''}` : '';
+            renderPeers(qi.peers);
+        };
+        c.state === 'open' ? opened() : c.on('open', opened);
+        c.on('message', (d) => log(`<b>${esc(c.peer.name)}:</b> ${esc(d.text ?? d)}`));
+        c.on('close', (reason) => { log(reason ? esc(reason) : 'Connection closed.', 'sys'); $('#route').textContent = '· closed'; renderPeers(qi.peers); });
+    }
+
+    function renderPeers(peers) {
+        $('#peers-card').hidden = false;
+        $('#peers').innerHTML = peers.length ? peers.map((p) => `<li><span class="dot${p.online ? ' on' : ''}"></span>
+            <span class="name"><b>${esc(p.name)}</b><span class="hint">${p.online ? 'online' : 'offline'}</span></span>
+            <button class="small${p.online ? ' primary' : ''}" data-id="${p.id}" ${p.online ? '' : 'disabled'}>${conn && conn.peer.id === p.id && conn.state !== 'closed' ? 'Connected' : 'Connect'}</button></li>`).join('')
+            : '<li class="muted">No other devices yet. Open this demo on another device (or with ?profile=2) and approve it.</li>';
+    }
+
+    const qi = await QiLink.init({ appId: 'qilink-demo', profile, name: profile ? `Demo (profile ${profile})` : undefined });
+    window.qi = qi;
+    qi.on('pairing', (p) => {
+        $('#pairing').hidden = !p;
+        if (!p) return;
+        $('#pair-code').textContent = p.code;
+        $('#pair-link').href = p.url;
+    });
+    qi.on('ready', (me) => {
+        $('#pairing').hidden = true;
+        $('#status').innerHTML = `Approved as <b>${esc(me.name)}</b>.`;
+        $('#me').textContent = me.name;
+    });
+    qi.on('status', (s) => { if (s === 'offline') $('#status').textContent = 'Cannot reach QiLink. Retrying…'; });
+    qi.on('revoked', () => { $('#status').textContent = 'This device was revoked. Approve it again to continue.'; $('#peers-card').hidden = $('#chat').hidden = true; $('#me').textContent = ''; });
+    qi.on('pairing', (p) => { if (p && qi.status === 'pairing' && !$('#status').textContent.includes('revoked')) $('#status').textContent = 'This device is not approved yet.'; });
+    qi.on('peers', renderPeers);
+    qi.on('connection', (c) => { attach(c); log(`${esc(c.peer.name)} is connecting…`, 'sys'); });
+
+    $('#peers').addEventListener('click', async (e) => {
+        const b = e.target.closest('button[data-id]');
+        if (!b) return;
+        b.disabled = true;
+        b.textContent = 'Connecting…';
+        try {
+            attach(await qi.connect(b.dataset.id));
+        } catch (err) { log(esc(err.message), 'sys'); }
+        renderPeers(qi.peers);
+    });
+    $('#send').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const text = $('#msg').value.trim();
+        if (!text || !conn || conn.state !== 'open') return;
+        conn.send({ text });
+        log(`<b>You:</b> ${esc(text)}`, 'me');
+        $('#msg').value = '';
+    });
+})();
+</script>
+</body>
+</html>

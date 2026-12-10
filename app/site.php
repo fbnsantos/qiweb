@@ -3,6 +3,9 @@ declare(strict_types=1);
 
 function route_site(string $path): void
 {
+    if (qilink_route($path)) {
+        return;
+    }
     if ($path === '/contact') {
         // Só recebe o envio do formulário de contacto; não é uma página.
         ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' ? contact_submit() : redirect('/', 302);
