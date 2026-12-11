@@ -104,6 +104,13 @@ function qilink_migrate(PDO $pdo): void
     CREATE INDEX IF NOT EXISTS qilink_signals_to ON qilink_signals(to_device, id);
     CREATE INDEX IF NOT EXISTS qilink_devices_user ON qilink_devices(user_id, app_id);
     SQL);
+    // Colunas acrescentadas depois: preferências de relay (TURN) de cada utilizador.
+    $cols = array_column($pdo->query('PRAGMA table_info(qilink_users)')->fetchAll(), 'name');
+    foreach (['relay' => "TEXT NOT NULL DEFAULT 'auto'", 'turn_urls' => "TEXT NOT NULL DEFAULT ''", 'turn_user' => "TEXT NOT NULL DEFAULT ''", 'turn_pass' => "TEXT NOT NULL DEFAULT ''"] as $col => $def) {
+        if (!in_array($col, $cols, true)) {
+            $pdo->exec("ALTER TABLE qilink_users ADD COLUMN $col $def");
+        }
+    }
     // A app de demonstração existe sempre (mesma origem que o site).
     // (só escreve se faltar: cada pedido passa por aqui e escritas desnecessárias bloqueiam o SQLite)
     if (!$pdo->query("SELECT 1 FROM qilink_apps WHERE id = 'qilink-demo'")->fetchColumn()) {
@@ -223,7 +230,7 @@ function qilink_device(): array
     if (!str_starts_with($t, 'd_')) {
         qilink_error('Device not authorised.', 401);
     }
-    $st = db()->prepare('SELECT d.*, u.blocked FROM qilink_tokens t JOIN qilink_devices d ON d.id = t.device_id
+    $st = db()->prepare('SELECT d.*, u.blocked, u.relay, u.turn_urls, u.turn_user, u.turn_pass FROM qilink_tokens t JOIN qilink_devices d ON d.id = t.device_id
         JOIN qilink_users u ON u.id = d.user_id WHERE t.token_hash = ? AND t.expires_at > ?');
     $st->execute([qilink_hash($t), time()]);
     $d = $st->fetch();
@@ -327,6 +334,58 @@ function qilink_ice_servers(): array
         }
     }
     return $out;
+}
+
+/** Endereço TURN/STUN válido (ex.: turn:relay.exemplo.pt:3478?transport=udp). */
+function qilink_valid_ice_url(string $u, bool $turn): bool
+{
+    $scheme = $turn ? 'turns?' : 'stuns?';
+    return (bool) preg_match('#^' . $scheme . ':[A-Za-z0-9.\-]+(:\d{1,5})?(\?transport=(udp|tcp))?$#', $u)
+        || (bool) preg_match('#^' . $scheme . ':\[[0-9a-fA-F:]+\](:\d{1,5})?(\?transport=(udp|tcp))?$#', $u);
+}
+
+function qilink_url_list(string $text, bool $turn): array
+{
+    $out = [];
+    foreach (preg_split('/[\s,]+/', $text) ?: [] as $u) {
+        if ($u !== '' && qilink_valid_ice_url($u, $turn)) {
+            $out[] = $u;
+        }
+    }
+    return array_values(array_unique($out));
+}
+
+/**
+ * Servidores para um dispositivo: STUN sempre; TURN (relay) só se o utilizador o permitir.
+ * O relay só é usado quando não há caminho direto, e os dados continuam cifrados de ponta a ponta (DTLS):
+ * o servidor TURN só reencaminha pacotes que não consegue ler.
+ * Prioridade: o TURN próprio do utilizador (definido na PWA) e, se não houver, o TURN do site (backoffice).
+ */
+function qilink_ice_for(array $dev): array
+{
+    $servers = qilink_ice_servers();
+    $relay = ($dev['relay'] ?? 'auto') === 'never' ? 'never' : 'auto';
+    $source = 'none';
+    if ($relay !== 'never') {
+        $own = qilink_url_list((string) ($dev['turn_urls'] ?? ''), true);
+        if ($own) {
+            $servers[] = ['urls' => $own, 'username' => (string) $dev['turn_user'], 'credential' => (string) $dev['turn_pass']];
+            $source = 'own';
+        } elseif ($site = qilink_url_list(setting('qilink_turn_urls'), true)) {
+            if (setting('qilink_turn_mode', 'secret') === 'secret' && setting('qilink_turn_secret') !== '') {
+                // coturn com "use-auth-secret": credenciais temporárias (REST API), válidas por algumas horas.
+                $user = (time() + (int) setting('qilink_turn_ttl', '21600')) . ':' . $dev['id'];
+                $servers[] = ['urls' => $site, 'username' => $user,
+                    'credential' => base64_encode(hash_hmac('sha1', $user, setting('qilink_turn_secret'), true))];
+                $source = 'site';
+            } elseif (setting('qilink_turn_user') !== '') {
+                $servers[] = ['urls' => $site, 'username' => setting('qilink_turn_user'), 'credential' => setting('qilink_turn_pass')];
+                $source = 'site';
+            }
+        }
+    }
+    return ['ice_servers' => $servers, 'relay' => $relay, 'relay_source' => $source,
+        'ttl' => min(3600, (int) setting('qilink_turn_ttl', '21600'))];
 }
 
 function qilink_send_code(string $email, string $code): bool
@@ -483,7 +542,24 @@ function qilink_api(string $r, string $method): void
             $v['fingerprint'] = substr(hash('sha256', $d['public_key']), 0, 16);
             return $v;
         }, $st->fetchAll());
-        qilink_json(['email' => $u['email'], 'devices' => $devices]);
+        qilink_json(['email' => $u['email'], 'devices' => $devices, 'relay' => [
+            'policy' => $u['relay'] === 'never' ? 'never' : 'auto',
+            'site' => (bool) qilink_url_list(setting('qilink_turn_urls'), true),
+            'own_urls' => $u['turn_urls'], 'own_user' => $u['turn_user'], 'own_has_pass' => $u['turn_pass'] !== '',
+        ]]);
+    }
+    if ($r === '/settings' && $post) {
+        $u = qilink_user();
+        $urls = trim(qilink_str($in, 'turn_urls', 1000));
+        $list = qilink_url_list($urls, true);
+        if ($urls !== '' && !$list) {
+            qilink_error('Relay address not valid. Use something like turn:relay.example.com:3478');
+        }
+        $pass = isset($in['turn_pass']) && is_string($in['turn_pass']) && $in['turn_pass'] !== '' ? mb_substr($in['turn_pass'], 0, 200) : $u['turn_pass'];
+        db()->prepare('UPDATE qilink_users SET relay = ?, turn_urls = ?, turn_user = ?, turn_pass = ? WHERE id = ?')->execute([
+            ($in['relay'] ?? '') === 'never' ? 'never' : 'auto', implode("\n", $list),
+            $list ? qilink_str($in, 'turn_user', 200) : '', $list ? $pass : '', $u['id']]);
+        qilink_json(['ok' => true]);
     }
     /* Pedido de emparelhamento: mostrar antes de aprovar. */
     if ($r === '/pairing') {
@@ -609,6 +685,9 @@ function qilink_api(string $r, string $method): void
     }
 
     /* --- Dispositivo: presença e sinalização --- */
+    if ($r === '/ice') {
+        qilink_json(qilink_ice_for(qilink_device()));
+    }
     if ($r === '/peers') {
         $d = qilink_device();
         $apps = array_column($db->query('SELECT id, name FROM qilink_apps')->fetchAll(), 'name', 'id');
@@ -658,6 +737,15 @@ function admin_qilink(string $method): void
             setting_set('qilink_enabled', isset($_POST['enabled']) ? '1' : '0');
             setting_set('qilink_stun', trim(preg_replace('/[^\S\n]+/', ' ', (string) ($_POST['stun'] ?? '')) ?? ''));
             setting_set('qilink_max_devices', (string) max(0, min(1000, (int) ($_POST['max_devices'] ?? 20))));
+            setting_set('qilink_turn_urls', implode("\n", qilink_url_list((string) ($_POST['turn_urls'] ?? ''), true)));
+            setting_set('qilink_turn_mode', ($_POST['turn_mode'] ?? '') === 'static' ? 'static' : 'secret');
+            setting_set('qilink_turn_ttl', (string) max(600, min(86400, (int) ($_POST['turn_ttl'] ?? 21600))));
+            setting_set('qilink_turn_user', trim((string) ($_POST['turn_user'] ?? '')));
+            foreach (['turn_secret', 'turn_pass'] as $k) { // vazio = manter
+                if ((string) ($_POST[$k] ?? '') !== '') {
+                    setting_set("qilink_$k", (string) $_POST[$k]);
+                }
+            }
             flash('Definições do QiLink guardadas.');
         } elseif ($action === 'app_save') {
             $id = slugify((string) ($_POST['id'] ?? ''));

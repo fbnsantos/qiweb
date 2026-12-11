@@ -44,3 +44,6 @@ code, .mono { font-family: ui-monospace, monospace; }
 .file-line progress { width: 120px; vertical-align: middle; accent-color: var(--volt); }
 .log a { color: var(--volt); font-weight: 600; }
 #chat.drop { outline: 2px dashed var(--volt); outline-offset: 4px; }
+.choice { display: flex; gap: 10px; align-items: flex-start; color: var(--fg); font-size: 0.95rem; cursor: pointer; }
+.choice input { width: auto; margin-top: 4px; accent-color: var(--volt); }
+details summary { cursor: pointer; color: var(--muted); margin: 12px 0 4px; }

@@ -41,6 +41,7 @@
 
     function signOut() {
         token = null;
+        relayLoaded = false;
         localStorage.removeItem('qilink.token');
         view();
     }
@@ -128,6 +129,7 @@
         try {
             const r = await api('/me');
             email = r.email;
+            fillRelay(r.relay);
             $('#who').textContent = email;
             const box = $('#devices');
             if (!r.devices.length) {
@@ -154,6 +156,33 @@
             await api(`/devices/${id}/revoke`, {}).catch((err) => alert(err.message));
         }
         refresh();
+    });
+    /* --- Relay --- */
+    let relayLoaded = false;
+    function fillRelay(rel) {
+        if (!rel || relayLoaded) return; // não apagar o que o utilizador está a escrever
+        relayLoaded = true;
+        document.querySelector(`input[name=relay][value=${rel.policy}]`).checked = true;
+        $('#relay-site').textContent = rel.own_urls ? 'Using your own relay server.'
+            : rel.site ? 'This service provides a relay.' : 'This service has no relay configured yet: without your own, connections without a direct route will fail.';
+        $('#turn-urls').value = rel.own_urls;
+        $('#turn-user').value = rel.own_user;
+        $('#turn-pass').placeholder = rel.own_has_pass ? '•••••••• (saved; leave empty to keep)' : '';
+        $('#own-relay').open = !!rel.own_urls;
+    }
+    $('#relay-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const msg = $('#relay-msg');
+        try {
+            await api('/settings', { relay: document.querySelector('input[name=relay]:checked')?.value || 'auto',
+                turn_urls: $('#turn-urls').value, turn_user: $('#turn-user').value, turn_pass: $('#turn-pass').value });
+            msg.className = 'ok';
+            msg.textContent = 'Saved. Devices pick it up on their next connection.';
+            $('#turn-pass').value = '';
+            relayLoaded = false;
+            refresh();
+        } catch (err) { msg.className = 'error'; msg.textContent = err.message; }
+        msg.hidden = false;
     });
     setInterval(() => token && !document.hidden && refresh(), 10000);
 

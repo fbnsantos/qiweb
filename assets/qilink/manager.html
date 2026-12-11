@@ -55,6 +55,29 @@
             <p class="hint">Devices of the same app can connect directly to each other. Revoke a device you lost or no longer use:
                 it stops being able to find or reach your other devices.</p>
         </section>
+
+        <!-- Relay (TURN) -->
+        <section class="card">
+            <h2>Relay</h2>
+            <p class="muted">Your devices always try to connect directly first. Only when there is no direct route (some mobile networks,
+                office networks, Wi-Fi that isolates devices) can the connection go through a relay server. Even then it stays
+                end-to-end encrypted: the relay forwards packets it cannot read, and keeps nothing.</p>
+            <form id="relay-form">
+                <label class="choice"><input type="radio" name="relay" value="auto"> <span><b>Use a relay only when needed</b> (recommended)</span></label>
+                <label class="choice"><input type="radio" name="relay" value="never"> <span><b>Never use a relay</b>: most private, but some connections will fail</span></label>
+                <p class="hint" id="relay-site"></p>
+                <details id="own-relay">
+                    <summary>Use my own relay server</summary>
+                    <p class="hint">Run your own TURN server (for example coturn) and your traffic never goes through ours.</p>
+                    <label for="turn-urls">TURN addresses (one per line)</label>
+                    <textarea id="turn-urls" rows="2" placeholder="turn:relay.example.com:3478"></textarea>
+                    <label for="turn-user">Username</label><input id="turn-user" autocomplete="off">
+                    <label for="turn-pass">Password</label><input id="turn-pass" type="password" autocomplete="new-password">
+                </details>
+                <div class="row"><span></span><button class="primary">Save</button></div>
+                <p id="relay-msg" hidden></p>
+            </form>
+        </section>
     </div>
 </main>
 <script src="/qilink/manager.js?v={{v}}"></script>

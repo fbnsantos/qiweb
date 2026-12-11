@@ -73,14 +73,15 @@
     /* ---------- Ligação direta a outro dispositivo ---------- */
 
     class Connection extends Emitter {
-        constructor(qi, peer, polite) {
+        constructor(qi, peer, polite, ice) {
             super();
             this.qi = qi;
             this.peer = peer;            // { id, name, … }
             this.polite = polite;        // em caso de colisão de ofertas, o "educado" cede
             this.state = 'connecting';
             this.makingOffer = false;
-            this.pc = new RTCPeerConnection({ iceServers: qi.iceServers });
+            this.ice = ice; // { servers, relayAvailable, … } vindo do servidor no momento da ligação
+            this.pc = new RTCPeerConnection({ iceServers: ice.servers, iceTransportPolicy: qi.relay === 'always' ? 'relay' : 'all' });
             // Candidatos de rede (endereços por onde este dispositivo pode ser contactado). Só saem DEPOIS da oferta/resposta:
             // se chegassem antes, o outro lado ainda não conhecia a ligação e deitava-os fora.
             this.descSent = false;
@@ -96,7 +97,7 @@
             this.pc.oniceconnectionstatechange = () => this.emit('state', this.pc.iceConnectionState);
             this.pc.onconnectionstatechange = () => {
                 const s = this.pc.connectionState;
-                if (s === 'failed' || s === 'closed') this._closed(s === 'failed' ? `Could not connect: no direct route between the two networks (this device: ${this.summary('local')}; other: ${this.summary('remote')}). Mobile data often needs a relay (TURN), which arrives in phase 4.` : null);
+                if (s === 'failed' || s === 'closed') this._closed(s === 'failed' ? `Could not connect: no direct route between the two networks (this device: ${this.summary('local')}; other: ${this.summary('remote')}). ` + this._relayHint() : null);
             };
             this.pc.ondatachannel = (e) => (e.channel.label.startsWith('qilink-file:') ? this._receiveFile(e.channel) : this._channel(e.channel));
         }
@@ -154,6 +155,13 @@
             } else if (msg.type === 'bye') {
                 this._closed();
             }
+        }
+
+        _relayHint() {
+            if (this.qi.relay === 'never') return 'The relay is turned off in this app.';
+            if (this.ice.policy === 'never') return 'The relay is turned off in your QiLink settings.';
+            if (!this.ice.relayAvailable) return 'No relay server is configured, so networks without a direct route cannot connect.';
+            return 'Even the relay could not be reached.';
         }
 
         async _flushIce() {
@@ -299,13 +307,18 @@
             return qi;
         }
 
-        constructor({ appId, name, server, profile = '' } = {}) {
+        /**
+         * relay: 'auto' (direto primeiro, relay TURN só se não houver caminho), 'never' (nunca usar relay)
+         * ou 'always' (sempre pelo relay: esconde o IP de cada dispositivo do outro).
+         */
+        constructor({ appId, name, server, profile = '', relay = 'auto' } = {}) {
             super();
             if (!appId) throw new Error('QiLink.init: appId is required');
             this.appId = appId;
             this.server = (server || DEFAULT_SERVER).replace(/\/$/, '');
             this.key = `${this.server}|${appId}|${profile}`;
             this.name = name || defaultName();
+            this.relay = ['never', 'always'].includes(relay) ? relay : 'auto';
             this.peers = [];
             this.me = null;
             this.status = 'starting';
@@ -440,7 +453,7 @@
                 }
                 const peer = this.peers.find((p) => p.id === from) || (await this._refreshPeers()).find((p) => p.id === from);
                 if (!peer) return;
-                conn = new Connection(this, peer, this.state.device > from);
+                conn = new Connection(this, peer, this.state.device > from, await this._ice());
                 this._conns.set(from, conn);
                 this.emit('connection', conn);
                 await conn._handle(msg);
@@ -455,6 +468,17 @@
             this.peers = r.peers;
             this.emit('peers', this.peers);
             return this.peers;
+        }
+
+        /** Servidores STUN/TURN para a próxima ligação (o TURN traz credenciais temporárias deste dispositivo). */
+        async _ice() {
+            if (this._iceCache && Date.now() < this._iceCache.until) return this._iceCache;
+            const r = await this._authed(() => this._api('/ice'));
+            const isTurn = (s) => [].concat(s.urls).some((u) => /^turns?:/.test(u));
+            const servers = this.relay === 'never' ? r.ice_servers.filter((s) => !isTurn(s)) : r.ice_servers;
+            this._iceCache = { servers, relayAvailable: servers.some(isTurn), policy: r.relay, source: r.relay_source, until: Date.now() + r.ttl * 500 };
+            this.emit('relay', { available: this._iceCache.relayAvailable, policy: r.relay, source: r.relay_source, mode: this.relay });
+            return this._iceCache;
         }
 
         _signal(to, data) {
@@ -480,7 +504,9 @@
             if (existing && existing.state === 'open') return existing;
             const peer = this.peers.find((p) => p.id === peerId) || (await this._refreshPeers()).find((p) => p.id === peerId);
             if (!peer) throw new Error('Unknown device');
-            const conn = existing || new Connection(this, peer, this.state.device > peerId);
+            const ice = existing ? existing.ice : await this._ice();
+            if (!existing && this.relay === 'always' && !ice.relayAvailable) throw new Error('This app only connects through a relay, and none is available.');
+            const conn = existing || new Connection(this, peer, this.state.device > peerId, ice);
             if (!existing) {
                 this._conns.set(peerId, conn);
                 this.emit('outgoing', conn); // para a app poder mostrar o progresso

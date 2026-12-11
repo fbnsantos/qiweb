@@ -126,7 +126,28 @@ foreach ($apps as $a) {
     <label><input type="checkbox" name="enabled" value="1"<?= qilink_enabled() ? ' checked' : '' ?>> Serviço ativo em <code><?= QILINK_PATH ?></code></label>
     <label>Servidores STUN (um por linha)
         <textarea name="stun" rows="2"><?= e(setting('qilink_stun', 'stun:stun.l.google.com:19302')) ?></textarea></label>
-    <p class="hint">Servem para cada dispositivo descobrir o seu endereço público. Os servidores TURN (relay pago com créditos) chegam na fase 4.</p>
+    <p class="hint">Servem para cada dispositivo descobrir o seu endereço público.</p>
+    <h3>Relay (TURN)</h3>
+    <p class="hint">Quando dois dispositivos não têm caminho direto (algumas redes móveis, redes de empresa, Wi-Fi com isolamento),
+        a ligação passa por um servidor TURN. Só é usado como último recurso, e os dados continuam cifrados de ponta a ponta:
+        o relay reencaminha pacotes que não consegue ler. Cada utilizador pode recusar o relay ou indicar o seu próprio servidor na PWA.
+        A HostGator partilhada não corre TURN: use, por exemplo, o <a href="https://github.com/coturn/coturn" target="_blank" rel="noopener">coturn</a> num VPS
+        ou um serviço gerido.</p>
+    <label>Servidores TURN (um por linha; vazio = sem relay)
+        <textarea name="turn_urls" rows="3" placeholder="turn:relay.qivolt.com:3478?transport=udp&#10;turn:relay.qivolt.com:3478?transport=tcp&#10;turns:relay.qivolt.com:5349?transport=tcp"><?= e(setting('qilink_turn_urls')) ?></textarea></label>
+    <label>Credenciais
+        <select name="turn_mode">
+            <option value="secret"<?= setting('qilink_turn_mode', 'secret') === 'secret' ? ' selected' : '' ?>>Temporárias por dispositivo (coturn com use-auth-secret) — recomendado</option>
+            <option value="static"<?= setting('qilink_turn_mode') === 'static' ? ' selected' : '' ?>>Utilizador e palavra-passe fixos (serviços geridos)</option>
+        </select></label>
+    <label>Segredo partilhado (static-auth-secret do coturn)
+        <input type="password" name="turn_secret" autocomplete="new-password" placeholder="<?= setting('qilink_turn_secret') !== '' ? '•••••••• (guardado; vazio = manter)' : '' ?>"></label>
+    <label>Validade das credenciais temporárias (segundos)
+        <input type="number" name="turn_ttl" min="600" max="86400" value="<?= e(setting('qilink_turn_ttl', '21600')) ?>"></label>
+    <label>Utilizador fixo <input name="turn_user" value="<?= e(setting('qilink_turn_user')) ?>" autocomplete="off"></label>
+    <label>Palavra-passe fixa <input type="password" name="turn_pass" autocomplete="new-password" placeholder="<?= setting('qilink_turn_pass') !== '' ? '•••••••• (guardada; vazio = manter)' : '' ?>"></label>
+    <p class="hint">Com credenciais fixas, qualquer dispositivo aprovado as recebe: prefira as temporárias.
+        No coturn: <code>use-auth-secret</code> e <code>static-auth-secret=&lt;o mesmo segredo&gt;</code>.</p>
     <label>Máximo de dispositivos por utilizador (0 = sem limite)
         <input type="number" name="max_devices" min="0" max="1000" value="<?= e(setting('qilink_max_devices', '20')) ?>"></label>
     <button class="btn primary">Guardar</button>
