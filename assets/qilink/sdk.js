@@ -515,8 +515,10 @@
             await new Promise((res, rej) => {
                 const t = setTimeout(() => {
                     const why = `Timed out (state: ${conn.pc.iceConnectionState}; this device: ${conn.summary('local')}; other: ${conn.summary('remote')}).`;
-                    conn.close();
-                    rej(new Error(conn.found.remote && Object.keys(conn.found.remote).length ? why : why + ' No answer from the other device: is it open and online?'));
+                    const noLocal = !Object.keys(conn.found.local).length;
+                    rej(new Error(noLocal && this.relay === 'always' ? why + ' The relay server could not be reached.'
+                        : Object.keys(conn.found.remote).length ? why + ' ' + conn._relayHint() : why + ' No answer from the other device: is it open and online?'));
+                    conn.close(); // depois de rejeitar, para o motivo real não ser trocado por "Connection closed"
                 }, timeout);
                 conn.on('open', () => { clearTimeout(t); res(); });
                 conn.on('close', (reason) => { clearTimeout(t); rej(new Error(reason || 'Connection closed')); });

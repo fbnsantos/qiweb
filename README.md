@@ -98,11 +98,18 @@ o recetor guarda-o em memória até ao fim (máximo 2 GB) e a demo oferece-o par
 dispositivos **do mesmo utilizador e da mesma app**. Próximas fases: partilhas entre utilizadores, ficheiros ZIP entre dispositivos,
 relay TURN e créditos, portal de programadores.
 
+**Relay (TURN):** quando não há caminho direto (algumas redes móveis e de empresa, Wi-Fi que isola dispositivos ou routers sem
+*hairpinning*), a ligação pode passar por um servidor TURN. É só o último recurso e continua cifrada de ponta a ponta (DTLS).
+- Backoffice → QiLink: endereços TURN do site, com credenciais temporárias por dispositivo (coturn com `use-auth-secret` e
+  `static-auth-secret` igual ao segredo) ou fixas (serviços geridos). A HostGator partilhada não corre TURN: use um VPS.
+- PWA → Relay: cada utilizador escolhe "só quando preciso" ou "nunca", e pode indicar o seu próprio servidor TURN.
+- SDK: `QiLink.init({ relay: 'auto' | 'never' | 'always' })` ('always' esconde o IP de cada dispositivo do outro).
+
 **Email:** os códigos de entrada saem pelo SMTP configurado em Definições → Email (conta de email do cPanel; há um botão de teste
 e o resultado do último envio fica à vista). Sem SMTP usa o `mail()` do PHP, que em muitos alojamentos não entrega.
 
 Notas: a sinalização usa *polling* HTTP (2 s; 0,6 s enquanto uma ligação abre), por isso funciona em qualquer alojamento PHP.
-Sem servidor TURN, ligações entre redes muito restritivas (algumas redes móveis e de empresa) podem falhar. Em desenvolvimento
+Em desenvolvimento
 (`php -S`) o código de entrada aparece já preenchido, porque não há email. Corra o servidor de desenvolvimento com um só processo:
 o SQLite numa pasta do Windows acedida pelo WSL não bloqueia bem entre processos.
 

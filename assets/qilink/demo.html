@@ -120,7 +120,7 @@
     $('#relay').addEventListener('change', () => { localStorage.setItem(relayKey, $('#relay').value); location.reload(); });
     const qi = await QiLink.init({ appId: 'qilink-demo', profile, relay: $('#relay').value, name: profile ? `Demo (profile ${profile})` : undefined });
     qi.on('relay', (r) => {
-        $('#relay-info').textContent = r.policy === 'never' ? '· turned off in your QiLink settings'
+        $('#relay-info').textContent = r.mode === 'never' ? '· relay off in this app: direct connections only' : r.policy === 'never' ? '· turned off in your QiLink settings'
             : r.available ? `· relay available (${r.source === 'own' ? 'your own server' : 'QiLink'}), always end-to-end encrypted` : '· no relay server configured';
     });
     window.qi = qi;
