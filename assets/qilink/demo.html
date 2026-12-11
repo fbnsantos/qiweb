@@ -134,7 +134,8 @@
         $('#pairing').hidden = true;
         $('#status').innerHTML = `Approved as <b>${esc(me.name)}</b>.`;
         $('#me').textContent = me.name;
-        qi._ice().catch(() => {}); / mostra se há relay disponível/n    });
+        qi._ice().catch(() => {}); // mostra se há relay disponível
+    });
     qi.on('status', (s) => { if (s === 'offline') $('#status').textContent = 'Cannot reach QiLink. Retrying…'; });
     qi.on('revoked', () => { $('#status').textContent = 'This device was revoked. Approve it again to continue.'; $('#peers-card').hidden = $('#chat').hidden = true; $('#me').textContent = ''; });
     qi.on('pairing', (p) => { if (p && qi.status === 'pairing' && !$('#status').textContent.includes('revoked')) $('#status').textContent = 'This device is not approved yet.'; });
