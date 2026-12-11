@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="robots" content="noindex">
-    <title>QiLink demo — direct chat between your devices</title>
+    <title>QiLink demo — direct chat and files between your devices</title>
     <link rel="icon" href="/qilink/icon.svg" type="image/svg+xml">
     <link rel="stylesheet" href="/qilink/qilink.css?v={{v}}">
 </head>
@@ -17,7 +17,7 @@
 <main>
     <section class="card">
         <p class="muted">A tiny app built with the QiLink SDK. Open it on two of your devices (or two browsers), approve both in
-            <a href="/qilink" target="_blank">QiLink</a>, and chat directly between them: the messages never touch the server.
+            <a href="/qilink" target="_blank">QiLink</a>, and chat or send files (ZIP or anything else) directly between them: nothing touches the server.
             Testing on one computer? Add <code>?profile=2</code> to the address to get a second, separate device.</p>
         <p id="status" class="muted">Starting…</p>
         <div id="pairing" hidden>
@@ -35,7 +35,9 @@
     <section class="card" id="chat" hidden>
         <h2>Chat with <span id="chat-with"></span> <span class="hint" id="route"></span></h2>
         <div class="log" id="log"></div>
-        <form class="row" id="send"><input id="msg" autocomplete="off" placeholder="Message"><button class="primary">Send</button></form>
+        <form class="row" id="send"><input id="msg" autocomplete="off" placeholder="Message"><button class="primary">Send</button>
+            <label class="btn file-btn">📎 Send file<input type="file" id="file" multiple hidden></label></form>
+        <p class="hint">Or drop files here. Files (ZIP or any other) go straight to the other device and are never stored on the server.</p>
     </section>
 </main>
 <script src="/qilink/sdk.js?v={{v}}"></script>
@@ -50,6 +52,28 @@
         $('#log').insertAdjacentHTML('beforeend', `<p class="${cls}">${html}</p>`);
         $('#log').scrollTop = $('#log').scrollHeight;
     };
+    const size = (n) => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : n < 1073741824 ? (n / 1048576).toFixed(1) + ' MB' : (n / 1073741824).toFixed(2) + ' GB';
+    const bars = {}; // barra de progresso por ficheiro
+    function progress(p) {
+        let el = bars[p.id];
+        if (!el) {
+            $('#log').insertAdjacentHTML('beforeend', `<p class="sys file-line" id="f-${p.id}">${p.direction === 'send' ? 'Sending' : 'Receiving'} <b>${esc(p.name)}</b> (${size(p.size)}) <progress max="1" value="0"></progress> <span></span></p>`);
+            el = bars[p.id] = { line: $(`#f-${p.id}`), t0: performance.now() };
+            $('#log').scrollTop = $('#log').scrollHeight;
+        }
+        const secs = (performance.now() - el.t0) / 1000;
+        el.line.querySelector('progress').value = p.size ? p.done / p.size : 1;
+        el.line.querySelector('span').textContent = `${Math.round(p.size ? p.done / p.size * 100 : 100)}%` + (secs > 0.5 ? ` · ${size(p.done / secs)}/s` : '');
+    }
+    async function sendFiles(files) {
+        if (!conn || conn.state !== 'open') { alert('Connect to one of your devices first.'); return; }
+        for (const f of files) {
+            try {
+                const r = await conn.sendFile(f);
+                log(`Sent <b>${esc(r.name)}</b> (${size(r.size)})${r.verified ? ' · checksum verified ✓' : ''}`, 'me');
+            } catch (err) { log(`Could not send ${esc(f.name)}: ${esc(err.message)}`, 'sys'); }
+        }
+    }
     const ROUTES = { host: 'same network', srflx: 'direct over the internet', prflx: 'direct over the internet', relay: 'through a relay' };
 
     function attach(c) {
@@ -68,6 +92,11 @@
         c.state === 'open' ? opened() : c.on('open', opened);
         const STATES = { checking: 'Trying network routes…', connected: 'Route found.', disconnected: 'Connection interrupted…', failed: 'No route worked.' };
         c.on('state', (s) => { if (STATES[s]) log(`${STATES[s]} <span class="hint">(this device: ${esc(c.summary('local'))}; other: ${esc(c.summary('remote'))})</span>`, 'sys'); });
+        c.on('progress', progress);
+        c.on('file', (f) => {
+            const url = URL.createObjectURL(f.blob);
+            log(`<b>${esc(f.peer.name)}</b> sent <a href="${url}" download="${esc(f.name)}">⬇ ${esc(f.name)}</a> (${size(f.size)})${f.verified ? ' · checksum verified ✓' : ''}`);
+        });
         c.on('message', (d) => log(`<b>${esc(c.peer.name)}:</b> ${esc(d.text ?? d)}`));
         c.on('close', (reason) => { log(reason ? esc(reason) : 'Connection closed.', 'sys'); $('#route').textContent = '· closed'; renderPeers(qi.peers); });
     }
@@ -110,6 +139,10 @@
         } catch (err) { log(esc(err.message), 'sys'); }
         renderPeers(qi.peers);
     });
+    $('#file').addEventListener('change', (e) => { sendFiles([...e.target.files]); e.target.value = ''; });
+    $('#chat').addEventListener('dragover', (e) => { e.preventDefault(); $('#chat').classList.add('drop'); });
+    $('#chat').addEventListener('dragleave', () => $('#chat').classList.remove('drop'));
+    $('#chat').addEventListener('drop', (e) => { e.preventDefault(); $('#chat').classList.remove('drop'); sendFiles([...e.dataTransfer.files]); });
     $('#send').addEventListener('submit', (e) => {
         e.preventDefault();
         const text = $('#msg').value.trim();

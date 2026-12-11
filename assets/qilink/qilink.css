@@ -40,3 +40,7 @@ code, .mono { font-family: ui-monospace, monospace; }
 .log .me { color: var(--volt); }
 .log .sys { color: var(--muted); font-style: italic; }
 [hidden] { display: none !important; }
+.file-btn { cursor: pointer; }
+.file-line progress { width: 120px; vertical-align: middle; accent-color: var(--volt); }
+.log a { color: var(--volt); font-weight: 600; }
+#chat.drop { outline: 2px dashed var(--volt); outline-offset: 4px; }

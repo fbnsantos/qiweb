@@ -32,6 +32,9 @@
     const enc = new TextEncoder();
     const ECDSA = { name: 'ECDSA', namedCurve: 'P-256' };
     const SIGN = { name: 'ECDSA', hash: 'SHA-256' };
+    const FILE_CHUNK = 64 * 1024;          // tamanho de cada parte enviada
+    const FILE_HASH_MAX = 256 * 1024 * 1024; // verificar SHA-256 até 256 MB
+    const FILE_MAX = 2 * 1024 * 1024 * 1024; // o recetor guarda o ficheiro em memória até ao fim: máximo 2 GB
 
     /** Guarda o estado (incluindo a chave privada, não exportável) no IndexedDB deste browser. */
     const store = {
@@ -95,7 +98,7 @@
                 const s = this.pc.connectionState;
                 if (s === 'failed' || s === 'closed') this._closed(s === 'failed' ? `Could not connect: no direct route between the two networks (this device: ${this.summary('local')}; other: ${this.summary('remote')}). Mobile data often needs a relay (TURN), which arrives in phase 4.` : null);
             };
-            this.pc.ondatachannel = (e) => this._channel(e.channel);
+            this.pc.ondatachannel = (e) => (e.channel.label.startsWith('qilink-file:') ? this._receiveFile(e.channel) : this._channel(e.channel));
         }
 
         async _start() {
@@ -163,6 +166,95 @@
         summary(side) {
             const e = Object.entries(this.found[side]);
             return e.length ? e.map(([t, n]) => `${t} ×${n}`).join(', ') : 'none';
+        }
+
+        /* ---------- Ficheiros: cada ficheiro vai num canal de dados próprio, em partes de 64 KB ---------- */
+
+        /**
+         * Envia um ficheiro (File/Blob) diretamente ao outro dispositivo. Nada passa pelo servidor.
+         * Resolve com { name, size, verified } quando o outro lado confirma que recebeu tudo.
+         * Eventos: 'progress' { id, name, size, done, direction: 'send' }.
+         */
+        async sendFile(file, name = file.name || 'file') {
+            if (this.state !== 'open') throw new Error('Connection is not open');
+            const id = b64url(crypto.getRandomValues(new Uint8Array(9)));
+            const ch = this.pc.createDataChannel('qilink-file:' + id, { ordered: true });
+            ch.binaryType = 'arraybuffer';
+            ch.bufferedAmountLowThreshold = 1 << 20;
+            await new Promise((res, rej) => {
+                const t = setTimeout(() => rej(new Error('The other device did not open the file channel')), 15000);
+                ch.onopen = () => { clearTimeout(t); res(); };
+                ch.onerror = (e) => { clearTimeout(t); rej(e.error || new Error('File channel error')); };
+            });
+            const ack = new Promise((res, rej) => {
+                ch.onmessage = (e) => { try { const m = JSON.parse(e.data); m.ok ? res(m) : rej(new Error(m.error || 'Transfer refused')); } catch (_) { /* ignora */ } };
+                ch.onclose = () => rej(new Error('Transfer interrupted'));
+            });
+            // Impressão digital SHA-256 (até 256 MB; acima disso a ligação já garante a integridade das partes).
+            const hash = file.size <= FILE_HASH_MAX ? b64url(await crypto.subtle.digest('SHA-256', await file.arrayBuffer())) : null;
+            ch.send(JSON.stringify({ name, size: file.size, type: file.type || 'application/octet-stream', hash }));
+            let done = 0;
+            const meta = { id, name, size: file.size, direction: 'send' };
+            this.emit('progress', { ...meta, done });
+            while (done < file.size) {
+                if (ch.readyState !== 'open') throw new Error('Transfer interrupted');
+                if (ch.bufferedAmount > 4 * FILE_CHUNK * 16) await new Promise((r) => { ch.onbufferedamountlow = () => { ch.onbufferedamountlow = null; r(); }; });
+                const buf = await file.slice(done, done + FILE_CHUNK).arrayBuffer();
+                ch.send(buf);
+                done += buf.byteLength;
+                this.emit('progress', { ...meta, done });
+            }
+            ch.send(JSON.stringify({ end: true }));
+            const res = await ack;
+            ch.onclose = null;
+            ch.close();
+            return { name, size: file.size, verified: !!res.verified };
+        }
+
+        /** Recebe um ficheiro: emite 'file' { name, size, type, blob, verified, peer } quando chega completo. */
+        _receiveFile(ch) {
+            ch.binaryType = 'arraybuffer';
+            const id = ch.label.slice('qilink-file:'.length);
+            let meta = null, done = 0;
+            const parts = [];
+            ch.onmessage = async (e) => {
+                if (typeof e.data === 'string') {
+                    const m = JSON.parse(e.data);
+                    if (!meta) {
+                        meta = m;
+                        if (!(meta.size >= 0) || meta.size > FILE_MAX) {
+                            ch.send(JSON.stringify({ ok: false, error: 'File too large' }));
+                            ch.close();
+                            return;
+                        }
+                        this.emit('progress', { id, name: meta.name, size: meta.size, done: 0, direction: 'receive' });
+                        return;
+                    }
+                    if (m.end) {
+                        const blob = new Blob(parts, { type: meta.type });
+                        parts.length = 0;
+                        let verified = false;
+                        if (blob.size !== meta.size) {
+                            ch.send(JSON.stringify({ ok: false, error: 'Size mismatch' }));
+                            return;
+                        }
+                        if (meta.hash) {
+                            verified = b64url(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer())) === meta.hash;
+                            if (!verified) {
+                                ch.send(JSON.stringify({ ok: false, error: 'Checksum mismatch' }));
+                                return;
+                            }
+                        }
+                        ch.send(JSON.stringify({ ok: true, verified }));
+                        this.emit('file', { id, name: String(meta.name || 'file').slice(0, 200), size: blob.size, type: meta.type, blob, verified, peer: this.peer });
+                    }
+                    return;
+                }
+                if (!meta) return;
+                parts.push(e.data);
+                done += e.data.byteLength;
+                this.emit('progress', { id, name: meta.name, size: meta.size, done, direction: 'receive' });
+            };
         }
 
         /** Envia texto, ArrayBuffer/Blob ou qualquer objeto (convertido em JSON). */

@@ -87,10 +87,14 @@ quando expira, renova-o assinando um desafio com a sua chave. As ofertas WebRTC 
   qi.on('connection', (conn) => conn.on('message', console.log));
   const conn = await qi.connect(peers[0].id);                    // ligação direta
   conn.send({ hello: 'world' });                                // texto, objetos (JSON) ou binário
+  await conn.sendFile(ficheiro);                                // ficheiros (ZIP ou outros), em partes de 64 KB, com SHA-256
+  conn.on('file', ({ name, blob, verified }) => …);              // ficheiro recebido (fica só no dispositivo)
 </script>
 ```
 
-Fase 1 (feita): contas, dispositivos, aprovação, presença, sinalização, SDK e backoffice. Nesta fase cada dispositivo só vê os
+Fase 1 (feita): contas, dispositivos, aprovação, presença, sinalização, SDK e backoffice. Envio de ficheiros entre dispositivos
+(parte da fase 3) também já funciona: cada ficheiro vai num canal próprio, com progresso e verificação SHA-256 (até 256 MB);
+o recetor guarda-o em memória até ao fim (máximo 2 GB) e a demo oferece-o para descarregar. Nesta fase cada dispositivo só vê os
 dispositivos **do mesmo utilizador e da mesma app**. Próximas fases: partilhas entre utilizadores, ficheiros ZIP entre dispositivos,
 relay TURN e créditos, portal de programadores.
 
