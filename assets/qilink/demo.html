@@ -53,6 +53,7 @@
     const ROUTES = { host: 'same network', srflx: 'direct over the internet', prflx: 'direct over the internet', relay: 'through a relay' };
 
     function attach(c) {
+        if (conn === c) return;
         conn = c;
         $('#chat').hidden = false;
         $('#chat-with').textContent = c.peer.name;
@@ -65,6 +66,8 @@
             renderPeers(qi.peers);
         };
         c.state === 'open' ? opened() : c.on('open', opened);
+        const STATES = { checking: 'Trying network routes…', connected: 'Route found.', disconnected: 'Connection interrupted…', failed: 'No route worked.' };
+        c.on('state', (s) => { if (STATES[s]) log(`${STATES[s]} <span class="hint">(this device: ${esc(c.summary('local'))}; other: ${esc(c.summary('remote'))})</span>`, 'sys'); });
         c.on('message', (d) => log(`<b>${esc(c.peer.name)}:</b> ${esc(d.text ?? d)}`));
         c.on('close', (reason) => { log(reason ? esc(reason) : 'Connection closed.', 'sys'); $('#route').textContent = '· closed'; renderPeers(qi.peers); });
     }
@@ -94,6 +97,7 @@
     qi.on('revoked', () => { $('#status').textContent = 'This device was revoked. Approve it again to continue.'; $('#peers-card').hidden = $('#chat').hidden = true; $('#me').textContent = ''; });
     qi.on('pairing', (p) => { if (p && qi.status === 'pairing' && !$('#status').textContent.includes('revoked')) $('#status').textContent = 'This device is not approved yet.'; });
     qi.on('peers', renderPeers);
+    qi.on('outgoing', attach);
     qi.on('connection', (c) => { attach(c); log(`${esc(c.peer.name)} is connecting…`, 'sys'); });
 
     $('#peers').addEventListener('click', async (e) => {
@@ -102,7 +106,7 @@
         b.disabled = true;
         b.textContent = 'Connecting…';
         try {
-            attach(await qi.connect(b.dataset.id));
+            await qi.connect(b.dataset.id);
         } catch (err) { log(esc(err.message), 'sys'); }
         renderPeers(qi.peers);
     });

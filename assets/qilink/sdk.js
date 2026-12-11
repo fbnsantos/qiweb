@@ -78,10 +78,22 @@
             this.state = 'connecting';
             this.makingOffer = false;
             this.pc = new RTCPeerConnection({ iceServers: qi.iceServers });
-            this.pc.onicecandidate = (e) => e.candidate && qi._signal(peer.id, { type: 'ice', candidate: e.candidate.toJSON() });
+            // Candidatos de rede (endereços por onde este dispositivo pode ser contactado). Só saem DEPOIS da oferta/resposta:
+            // se chegassem antes, o outro lado ainda não conhecia a ligação e deitava-os fora.
+            this.descSent = false;
+            this.iceOut = [];
+            this.found = { local: {}, remote: {} }; // tipos de candidatos (host, srflx, relay), para diagnóstico
+            this.pc.onicecandidate = (e) => {
+                if (!e.candidate) return;
+                const t = e.candidate.type || (/ typ (\w+)/.exec(e.candidate.candidate) || [])[1] || '?';
+                this.found.local[t] = (this.found.local[t] || 0) + 1;
+                const msg = { type: 'ice', candidate: e.candidate.toJSON() };
+                this.descSent ? qi._signal(peer.id, msg).catch(() => {}) : this.iceOut.push(msg);
+            };
+            this.pc.oniceconnectionstatechange = () => this.emit('state', this.pc.iceConnectionState);
             this.pc.onconnectionstatechange = () => {
                 const s = this.pc.connectionState;
-                if (s === 'failed' || s === 'closed') this._closed(s === 'failed' ? 'Could not connect (no direct route; a relay arrives in phase 4).' : null);
+                if (s === 'failed' || s === 'closed') this._closed(s === 'failed' ? `Could not connect: no direct route between the two networks (this device: ${this.summary('local')}; other: ${this.summary('remote')}). Mobile data often needs a relay (TURN), which arrives in phase 4.` : null);
             };
             this.pc.ondatachannel = (e) => this._channel(e.channel);
         }
@@ -96,6 +108,7 @@
             try {
                 await this.pc.setLocalDescription();
                 await this.qi._signal(this.peer.id, await this.qi._signed('offer', this.pc.localDescription));
+                await this._flushIce();
             } finally {
                 this.makingOffer = false;
             }
@@ -126,15 +139,30 @@
                 if (msg.type === 'offer') {
                     await pc.setLocalDescription();
                     await this.qi._signal(this.peer.id, await this.qi._signed('answer', pc.localDescription));
+                    await this._flushIce();
                 }
                 for (const c of this._pending || []) await pc.addIceCandidate(c).catch(() => {});
                 this._pending = null;
             } else if (msg.type === 'ice') {
+                const t = (/ typ (\w+)/.exec(msg.candidate?.candidate || '') || [])[1] || '?';
+                this.found.remote[t] = (this.found.remote[t] || 0) + 1;
                 if (!pc.remoteDescription) (this._pending ||= []).push(msg.candidate);
                 else await pc.addIceCandidate(msg.candidate).catch(() => {});
             } else if (msg.type === 'bye') {
                 this._closed();
             }
+        }
+
+        async _flushIce() {
+            this.descSent = true;
+            const out = this.iceOut.splice(0);
+            for (const m of out) await this.qi._signal(this.peer.id, m).catch(() => {});
+        }
+
+        /** Resumo dos candidatos encontrados, ex.: "host ×2, srflx ×1" (srflx = endereço público via STUN). */
+        summary(side) {
+            const e = Object.entries(this.found[side]);
+            return e.length ? e.map(([t, n]) => `${t} ×${n}`).join(', ') : 'none';
         }
 
         /** Envia texto, ArrayBuffer/Blob ou qualquer objeto (convertido em JSON). */
@@ -314,12 +342,18 @@
             if (!msg || !msg.type) return;
             let conn = this._conns.get(from);
             if (!conn) {
-                if (msg.type !== 'offer') return;
+                if (msg.type !== 'offer') {
+                    if (msg.type === 'ice') ((this._early ||= {})[from] ||= []).push(msg); // chegou antes da oferta
+                    return;
+                }
                 const peer = this.peers.find((p) => p.id === from) || (await this._refreshPeers()).find((p) => p.id === from);
                 if (!peer) return;
                 conn = new Connection(this, peer, this.state.device > from);
                 this._conns.set(from, conn);
                 this.emit('connection', conn);
+                await conn._handle(msg);
+                for (const m of (this._early?.[from] || []).splice(0)) await conn._handle(m);
+                return;
             }
             await conn._handle(msg);
         }
@@ -357,10 +391,15 @@
             const conn = existing || new Connection(this, peer, this.state.device > peerId);
             if (!existing) {
                 this._conns.set(peerId, conn);
+                this.emit('outgoing', conn); // para a app poder mostrar o progresso
                 await conn._start();
             }
             await new Promise((res, rej) => {
-                const t = setTimeout(() => { conn.close(); rej(new Error('Timed out: is the other device online?')); }, timeout);
+                const t = setTimeout(() => {
+                    const why = `Timed out (state: ${conn.pc.iceConnectionState}; this device: ${conn.summary('local')}; other: ${conn.summary('remote')}).`;
+                    conn.close();
+                    rej(new Error(conn.found.remote && Object.keys(conn.found.remote).length ? why : why + ' No answer from the other device: is it open and online?'));
+                }, timeout);
                 conn.on('open', () => { clearTimeout(t); res(); });
                 conn.on('close', (reason) => { clearTimeout(t); rej(new Error(reason || 'Connection closed')); });
             });

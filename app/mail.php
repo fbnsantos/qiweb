@@ -48,7 +48,7 @@ function site_mail(string $to, string $subject, string $body, ?string $replyTo =
     try {
         if (smtp_configured()) {
             smtp_send($from, $to, $enc($clean($subject)), $headers, $payload);
-            mail_log(true, $to, 'Enviado por SMTP (' . setting('smtp_host') . ').');
+            mail_log(true, $to, 'Aceite pelo servidor SMTP ' . setting('smtp_host') . '. A entrega final depende dele: se não chegar, veja o spam e o registo de entregas desse servidor.');
             return true;
         }
         if (!function_exists('mail')) {
