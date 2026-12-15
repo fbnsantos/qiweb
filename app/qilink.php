@@ -729,6 +729,16 @@ function qilink_api(string $r, string $method): void
     }
 
     /* --- Dispositivo: presença e sinalização --- */
+    /* O próprio dispositivo pode mudar o seu nome (ex.: "Telemóvel do campo"). */
+    if ($r === '/device/rename' && $post) {
+        $d = qilink_device();
+        $name = qilink_str($in, 'name', 60);
+        if ($name === '') {
+            qilink_error('Enter a name.');
+        }
+        qilink_write(fn() => $db->prepare('UPDATE qilink_devices SET name = ? WHERE id = ?')->execute([$name, $d['id']]));
+        qilink_json(['ok' => true, 'name' => $name]);
+    }
     if ($r === '/ice') {
         qilink_json(qilink_ice_for(qilink_device()));
     }

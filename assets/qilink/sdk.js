@@ -797,6 +797,16 @@
         get device() { return this.state?.device || null; }
         connections() { return [...this._conns.values(), ...this._rconns.values()]; }
 
+        /** Muda o nome deste dispositivo (visível nos outros dispositivos e na PWA QiLink). */
+        async rename(name) {
+            name = String(name || '').trim().slice(0, 60);
+            if (!name) throw new Error('Enter a name.');
+            await this._authed(() => this._api('/device/rename', { name }));
+            this.name = name;
+            if (this.me) this.me.name = name;
+            return name;
+        }
+
         /** Esquece este dispositivo neste browser (o utilizador pode revogá-lo na PWA). */
         async forget() {
             this.stop();
