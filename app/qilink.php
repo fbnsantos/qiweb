@@ -34,16 +34,9 @@ function qilink_enabled(): bool
     return setting('qilink_enabled', '1') === '1';
 }
 
-/** Versão do esquema QiLink (PRAGMA user_version): sobe-a sempre que a migração abaixo mudar. */
-const QILINK_SCHEMA = 4;
-
+/** Chamada por migrate() (app/db.php), que só corre quando o carimbo do esquema muda. */
 function qilink_migrate(PDO $pdo): void
 {
-    // Esta função corre em todos os pedidos do site (db() -> migrate()), incluindo cada poll de cada dispositivo:
-    // quando o esquema já está em dia, não faz nada (antes eram ~25 comandos SQL por pedido).
-    if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() >= QILINK_SCHEMA) {
-        return;
-    }
     $pdo->exec(<<<SQL
     CREATE TABLE IF NOT EXISTS qilink_users (
         id INTEGER PRIMARY KEY,
@@ -155,7 +148,6 @@ function qilink_migrate(PDO $pdo): void
         $pdo->prepare('INSERT OR IGNORE INTO qilink_apps (id, name, origins, created_at) VALUES (?, ?, ?, ?)')
             ->execute(['qilink-demo', 'QiLink demo', '', now()]);
     }
-    $pdo->exec('PRAGMA user_version = ' . QILINK_SCHEMA);
 }
 
 /* ---------- Utilitários ---------- */
@@ -826,7 +818,12 @@ function qilink_api(string $r, string $method): void
             qilink_write(fn() => $db->prepare('DELETE FROM qilink_relay WHERE to_device = ? AND id <= ?')->execute([$d['id'], $last]));
             $relay = array_map(fn($s) => ['from' => $s['from_device'], 'data' => json_decode($s['payload'], true), 'at' => (int) $s['created_at']], $rrows);
         }
-        qilink_json(['signals' => array_map(fn($s) => ['from' => $s['from_device'], 'data' => json_decode($s['payload'], true), 'at' => (int) $s['created_at']], $rows), 'relay' => $relay]);
+        // Com muitos dispositivos online o servidor pede aos clientes que consultem com menos frequência.
+        $st = $db->prepare('SELECT COUNT(*) FROM qilink_devices WHERE last_seen > ?');
+        $st->execute([$t - QILINK_ONLINE]);
+        $extra = max(0, (int) $st->fetchColumn() - 3);
+        qilink_json(['signals' => array_map(fn($s) => ['from' => $s['from_device'], 'data' => json_decode($s['payload'], true), 'at' => (int) $s['created_at']], $rows), 'relay' => $relay,
+            'poll_idle' => min(8000, 2000 + 500 * $extra), 'poll_busy' => min(2000, 600 + 150 * $extra)]);
     }
     qilink_error('Not found.', 404);
 }

@@ -635,12 +635,12 @@
                         if (this.status !== 'ready') { this._setStatus('ready'); this.emit('ready', this.me); }
                         this.emit('peers', this.peers);
                     }
-                    const { signals, relay = [] } = await this._authed(() => this._api('/signals'));
+                    const { signals, relay = [], poll_idle: pIdle = 2000, poll_busy: pBusy = 600 } = await this._authed(() => this._api('/signals'));
                     for (const s of signals) await this._incoming(s.from, s.data).catch((e) => console.warn('QiLink:', e));
                     for (const s of relay) await this._incomingRelay(s.from, s.data).catch((e) => console.warn('QiLink:', e));
                     // Mais depressa enquanto há ligações a abrir ou a trocar dados pelo relay.
                     const busy = [...this._conns.values()].some((c) => c.state === 'connecting') || Date.now() - (this._relayAt || 0) < 15000;
-                    await sleep(busy || signals.length || relay.length ? 600 : 2000);
+                    await sleep(busy || signals.length || relay.length ? Math.min(3000, Math.max(600, pBusy)) : Math.min(10000, Math.max(2000, pIdle)));
                 } catch (e) {
                     if (e.status === 403 && !this.state.device) continue; // revogado: volta a pedir emparelhamento
                     this._setStatus('offline');
