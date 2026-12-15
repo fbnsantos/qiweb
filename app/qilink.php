@@ -23,6 +23,10 @@ const QILINK_USER_TTL = 90 * 86400;
 const QILINK_DEVICE_TTL = 30 * 86400;
 const QILINK_SIGNAL_TTL = 120;     // mensagens de sinalização não entregues são apagadas
 const QILINK_SIGNAL_MAX = 65536;   // bytes por mensagem
+const QILINK_RELAY_TTL = 1800;     // mensagens do relay HTTP não entregues são apagadas ao fim de 30 min
+const QILINK_RELAY_MAX = 262144;   // bytes por mensagem do relay (já cifrada)
+const QILINK_RELAY_QUEUE = 400;    // mensagens pendentes por dispositivo
+const QILINK_RELAY_BYTES = 12582912; // bytes pendentes por dispositivo (12 MB)
 const QILINK_PAIR_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
 function qilink_enabled(): bool
@@ -102,6 +106,15 @@ function qilink_migrate(PDO $pdo): void
         created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS qilink_signals_to ON qilink_signals(to_device, id);
+    CREATE TABLE IF NOT EXISTS qilink_relay (
+        id INTEGER PRIMARY KEY,
+        to_device TEXT NOT NULL,
+        from_device TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS qilink_relay_to ON qilink_relay(to_device, id);
     CREATE INDEX IF NOT EXISTS qilink_devices_user ON qilink_devices(user_id, app_id);
     SQL);
     // Colunas acrescentadas depois: preferências de relay (TURN) de cada utilizador.
@@ -417,6 +430,7 @@ function qilink_cleanup(): void
     $t = time();
     $db = db();
     $db->prepare('DELETE FROM qilink_signals WHERE created_at < ?')->execute([$t - QILINK_SIGNAL_TTL]);
+    $db->prepare('DELETE FROM qilink_relay WHERE created_at < ?')->execute([$t - QILINK_RELAY_TTL]);
     $db->prepare('DELETE FROM qilink_codes WHERE expires_at < ?')->execute([$t - 3600]);
     $db->prepare('DELETE FROM qilink_pairings WHERE expires_at < ?')->execute([$t - 3600]);
     $db->prepare('DELETE FROM qilink_challenges WHERE expires_at < ?')->execute([$t]);
@@ -629,7 +643,8 @@ function qilink_api(string $r, string $method): void
 
     /* --- Dispositivo: emparelhamento --- */
     if ($r === '/config') {
-        qilink_json(['ice_servers' => qilink_ice_servers(), 'online_seconds' => QILINK_ONLINE, 'manager' => abs_url(QILINK_PATH)]);
+        qilink_json(['ice_servers' => qilink_ice_servers(), 'online_seconds' => QILINK_ONLINE, 'manager' => abs_url(QILINK_PATH),
+            'http_relay' => setting('qilink_http_relay', '1') !== '0', 'http_relay_max' => QILINK_RELAY_MAX]);
     }
     if ($r === '/pair' && $post) {
         $appId = strtolower(qilink_str($in, 'app_id', 60));
@@ -741,6 +756,32 @@ function qilink_api(string $r, string $method): void
             ->execute([$to, $d['id'], $payload, $t]));
         qilink_json(['ok' => true]);
     }
+    /* Relay HTTP (último recurso, quando não há ligação direta): o servidor só guarda mensagens já cifradas
+       de ponta a ponta pelos dispositivos, até o outro as ler (ou 30 min). */
+    if ($r === '/relay/send' && $post) {
+        if (setting('qilink_http_relay', '1') === '0') {
+            qilink_error('The HTTP relay is turned off.', 403);
+        }
+        $d = qilink_device();
+        $to = qilink_str($in, 'to', 40);
+        if (!in_array($to, array_column(qilink_peers($d), 'id'), true)) {
+            qilink_error('You cannot reach that device.', 403);
+        }
+        $payload = json_encode($in['data'] ?? null);
+        $size = strlen((string) $payload);
+        if ($size > QILINK_RELAY_MAX) {
+            qilink_error('Message too large.', 413);
+        }
+        $st = $db->prepare('SELECT COUNT(*), COALESCE(SUM(size), 0) FROM qilink_relay WHERE to_device = ?');
+        $st->execute([$to]);
+        [$n, $bytes] = array_map('intval', $st->fetch(PDO::FETCH_NUM));
+        if ($n >= QILINK_RELAY_QUEUE || $bytes + $size > QILINK_RELAY_BYTES) {
+            qilink_error('The other device has too much pending data. Try again in a moment.', 429);
+        }
+        qilink_write(fn() => $db->prepare('INSERT INTO qilink_relay (to_device, from_device, payload, size, created_at) VALUES (?, ?, ?, ?, ?)')
+            ->execute([$to, $d['id'], $payload, $size, $t]));
+        qilink_json(['ok' => true]);
+    }
     if ($r === '/signals') {
         $d = qilink_device();
         $st = $db->prepare('SELECT id, from_device, payload, created_at FROM qilink_signals WHERE to_device = ? AND created_at > ? ORDER BY id LIMIT 100');
@@ -750,7 +791,17 @@ function qilink_api(string $r, string $method): void
             $last = end($rows)['id'];
             qilink_write(fn() => $db->prepare('DELETE FROM qilink_signals WHERE to_device = ? AND id <= ?')->execute([$d['id'], $last]));
         }
-        qilink_json(['signals' => array_map(fn($s) => ['from' => $s['from_device'], 'data' => json_decode($s['payload'], true), 'at' => (int) $s['created_at']], $rows)]);
+        // Mensagens do relay HTTP (cifradas): entregues e apagadas de uma vez.
+        $relay = [];
+        $st = $db->prepare('SELECT id, from_device, payload, created_at FROM qilink_relay WHERE to_device = ? AND created_at > ? ORDER BY id LIMIT 40');
+        $st->execute([$d['id'], $t - QILINK_RELAY_TTL]);
+        $rrows = $st->fetchAll();
+        if ($rrows) {
+            $last = end($rrows)['id'];
+            qilink_write(fn() => $db->prepare('DELETE FROM qilink_relay WHERE to_device = ? AND id <= ?')->execute([$d['id'], $last]));
+            $relay = array_map(fn($s) => ['from' => $s['from_device'], 'data' => json_decode($s['payload'], true), 'at' => (int) $s['created_at']], $rrows);
+        }
+        qilink_json(['signals' => array_map(fn($s) => ['from' => $s['from_device'], 'data' => json_decode($s['payload'], true), 'at' => (int) $s['created_at']], $rows), 'relay' => $relay]);
     }
     qilink_error('Not found.', 404);
 }
@@ -764,6 +815,7 @@ function admin_qilink(string $method): void
         $action = $_POST['action'] ?? '';
         if ($action === 'settings') {
             setting_set('qilink_enabled', isset($_POST['enabled']) ? '1' : '0');
+            setting_set('qilink_http_relay', isset($_POST['http_relay']) ? '1' : '0');
             setting_set('qilink_stun', trim(preg_replace('/[^\S\n]+/', ' ', (string) ($_POST['stun'] ?? '')) ?? ''));
             setting_set('qilink_max_devices', (string) max(0, min(1000, (int) ($_POST['max_devices'] ?? 20))));
             setting_set('qilink_turn_urls', implode("\n", qilink_url_list((string) ($_POST['turn_urls'] ?? ''), true)));

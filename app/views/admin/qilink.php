@@ -124,6 +124,7 @@ foreach ($apps as $a) {
     <?= csrf_field() ?><input type="hidden" name="action" value="settings">
     <h2>Definições</h2>
     <label><input type="checkbox" name="enabled" value="1"<?= qilink_enabled() ? ' checked' : '' ?>> Serviço ativo em <code><?= QILINK_PATH ?></code></label>
+    <label><input type="checkbox" name="http_relay" value="1"<?= setting('qilink_http_relay', '1') !== '0' ? ' checked' : '' ?>> Relay HTTP (último recurso quando não há ligação direta: mensagens cifradas de ponta a ponta, guardadas até 30 min)</label>
     <label>Servidores STUN (um por linha)
         <textarea name="stun" rows="2"><?= e(setting('qilink_stun', 'stun:stun.l.google.com:19302')) ?></textarea></label>
     <p class="hint">Servem para cada dispositivo descobrir o seu endereço público.</p>

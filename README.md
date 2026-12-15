@@ -107,6 +107,15 @@ relay TURN e créditos, portal de programadores.
 - PWA → Relay: cada utilizador escolhe "só quando preciso" ou "nunca", e pode indicar o seu próprio servidor TURN.
 - SDK: `QiLink.init({ relay: 'auto' | 'never' | 'always' })` ('always' esconde o IP de cada dispositivo do outro).
 
+**Relay HTTP (sem TURN):** se a ligação direta falhar, o SDK passa sozinho a trocar os dados pelo próprio servidor PHP
+(`POST /qilink/api/relay/send`; as mensagens vêm no mesmo *polling* de `/signals`). Os dispositivos acordam uma chave
+com ECDH efémero, assinado com a chave de identidade de cada um, e cifram tudo com AES-GCM (com contador anti-repetição):
+o servidor só guarda texto cifrado, por pouco tempo (apagado quando o outro lê, ou ao fim de 30 min) e com limites
+(256 KB por mensagem, 400 mensagens / 12 MB pendentes por dispositivo). É mais lento (≈ 0,6–2 s) e pensado para mensagens
+e ficheiros pequenos (até 8 MB). Os dois dispositivos têm de estar abertos ao mesmo tempo (não há entrega a dispositivos offline).
+- SDK: `QiLink.init({ httpRelay: 'auto' | 'never' | 'always' })` ('auto' = direto primeiro, relay HTTP se falhar); `conn.relayed` é `true` nessas ligações.
+- Backoffice → QiLink → Definições: caixa "Relay HTTP" para o desligar.
+
 **Email:** os códigos de entrada saem pelo SMTP configurado em Definições → Email (conta de email do cPanel; há um botão de teste
 e o resultado do último envio fica à vista). Sem SMTP usa o `mail()` do PHP, que em muitos alojamentos não entrega.
 
