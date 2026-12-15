@@ -17,18 +17,11 @@ function db(): PDO
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
     ]);
     $pdo->exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
-    // migrate() e as sementes corriam em TODOS os pedidos (incluindo cada poll de cada dispositivo QiLink).
-    // Agora só correm quando o código do esquema muda: o carimbo é a data mais recente de db.php, qilink.php e seed.php
-    // (um deploy que os altere volta a migrar uma vez) e fica guardado em PRAGMA user_version.
-    $stamp = max((int) filemtime(__FILE__), (int) filemtime(__DIR__ . '/qilink.php'), (int) filemtime(__DIR__ . '/seed.php'));
-    if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() !== $stamp) {
-        migrate($pdo);
-        if ($fresh) {
-            seed($pdo);
-        }
-        seed_added_pages($pdo);
-        $pdo->exec('PRAGMA user_version = ' . $stamp);
+    migrate($pdo);
+    if ($fresh) {
+        seed($pdo);
     }
+    seed_added_pages($pdo);
     return $pdo;
 }
 

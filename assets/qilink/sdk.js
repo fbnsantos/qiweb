@@ -635,12 +635,12 @@
                         if (this.status !== 'ready') { this._setStatus('ready'); this.emit('ready', this.me); }
                         this.emit('peers', this.peers);
                     }
-                    const { signals, relay = [], poll_idle: pIdle = 2000, poll_busy: pBusy = 600 } = await this._authed(() => this._api('/signals'));
+                    const { signals, relay = [] } = await this._authed(() => this._api('/signals'));
                     for (const s of signals) await this._incoming(s.from, s.data).catch((e) => console.warn('QiLink:', e));
                     for (const s of relay) await this._incomingRelay(s.from, s.data).catch((e) => console.warn('QiLink:', e));
                     // Mais depressa enquanto há ligações a abrir ou a trocar dados pelo relay.
-                    const busy = [...this._conns.values()].some((c) => c.state === 'connecting') || Date.now() - (this._relayAt || 0) < 15000;
-                    await sleep(busy || signals.length || relay.length ? Math.min(3000, Math.max(600, pBusy)) : Math.min(10000, Math.max(2000, pIdle)));
+                    const busy = [...this._conns.values()].some((c) => c.state === 'connecting') || [...this._rconns.values()].length > 0;
+                    await sleep(busy || signals.length || relay.length ? 600 : 2000);
                 } catch (e) {
                     if (e.status === 403 && !this.state.device) continue; // revogado: volta a pedir emparelhamento
                     this._setStatus('offline');
@@ -672,7 +672,6 @@
 
         async _incomingRelay(from, msg) {
             if (!msg || !msg.t) return;
-            this._relayAt = Date.now();
             const conn = this._rconns.get(from);
             if (msg.t === 'rmsg') {
                 if (conn && conn.sid === msg.sid) await conn._onMsg(msg);
@@ -693,7 +692,6 @@
         }
 
         _relaySend(to, data) {
-            this._relayAt = Date.now();
             return this._authed(() => this._api('/relay/send', { to, data }));
         }
 
@@ -798,16 +796,6 @@
 
         get device() { return this.state?.device || null; }
         connections() { return [...this._conns.values(), ...this._rconns.values()]; }
-
-        /** Muda o nome deste dispositivo (visível nos outros dispositivos e na PWA QiLink). */
-        async rename(name) {
-            name = String(name || '').trim().slice(0, 60);
-            if (!name) throw new Error('Enter a name.');
-            await this._authed(() => this._api('/device/rename', { name }));
-            this.name = name;
-            if (this.me) this.me.name = name;
-            return name;
-        }
 
         /** Esquece este dispositivo neste browser (o utilizador pode revogá-lo na PWA). */
         async forget() {
