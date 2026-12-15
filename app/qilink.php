@@ -111,6 +111,21 @@ function qilink_migrate(PDO $pdo): void
             $pdo->exec("ALTER TABLE qilink_users ADD COLUMN $col $def");
         }
     }
+    // Origem (site) de onde cada emparelhamento/dispositivo veio: cada app só liga dispositivos da mesma origem.
+    foreach (['qilink_pairings', 'qilink_devices'] as $tbl) {
+        $c = array_column($pdo->query("PRAGMA table_info($tbl)")->fetchAll(), 'name');
+        if (!in_array('origin', $c, true)) {
+            $pdo->exec("ALTER TABLE $tbl ADD COLUMN origin TEXT NOT NULL DEFAULT ''");
+            if ($tbl === 'qilink_devices') {
+                // Dispositivos anteriores: assume a primeira origem registada da app, ou este site.
+                foreach ($pdo->query('SELECT id, origins FROM qilink_apps')->fetchAll() as $a) {
+                    $first = preg_split('/[\s,]+/', (string) $a['origins'])[0] ?? '';
+                    $pdo->prepare('UPDATE qilink_devices SET origin = ? WHERE app_id = ?')
+                        ->execute([$first !== '' ? strtolower(rtrim($first, '/')) : strtolower(rtrim(base_url(), '/')), $a['id']]);
+                }
+            }
+        }
+    }
     // A app de demonstração existe sempre (mesma origem que o site).
     // (só escreve se faltar: cada pedido passa por aqui e escritas desnecessárias bloqueiam o SQLite)
     if (!$pdo->query("SELECT 1 FROM qilink_apps WHERE id = 'qilink-demo'")->fetchColumn()) {
@@ -281,35 +296,34 @@ function qilink_app(string $id): ?array
     return $st->fetch() ?: null;
 }
 
-/** Origens autorizadas a usar a API a partir do browser (CORS): o próprio site e as origens das apps registadas. */
+/**
+ * CORS aberto: a API não usa cookies (só tokens e chaves por dispositivo) e cada emparelhamento é aprovado
+ * pelo utilizador, por isso a origem não é uma barreira de segurança. Serve para identificar a app (ver qilink_origin).
+ */
 function qilink_cors(): void
 {
     $origin = $_SERVER['HTTP_ORIGIN'] ?? '';
     if ($origin === '') {
         return;
     }
-    $allowed = [rtrim(base_url(), '/')];
-    foreach (db()->query("SELECT origins FROM qilink_apps WHERE origins <> ''") as $r) {
-        foreach (preg_split('/[\s,]+/', $r['origins']) ?: [] as $o) {
-            if ($o !== '') {
-                $allowed[] = rtrim($o, '/');
-            }
-        }
-    }
-    $self = (is_https() ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? '');
-    if (in_array($origin, $allowed, true) || $origin === $self) {
-        header('Access-Control-Allow-Origin: ' . $origin);
-        header('Vary: Origin');
-        header('Access-Control-Allow-Headers: Authorization, Content-Type');
-        header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
-        header('Access-Control-Max-Age: 600');
-    }
+    header('Access-Control-Allow-Origin: ' . ($origin === 'null' ? '*' : $origin));
+    header('Vary: Origin');
+    header('Access-Control-Allow-Headers: Authorization, Content-Type');
+    header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
+    header('Access-Control-Max-Age: 600');
+}
+
+/** Origem do pedido (https://site.exemplo), ou '' se não houver/for inválida. */
+function qilink_origin(): string
+{
+    $o = strtolower(rtrim((string) ($_SERVER['HTTP_ORIGIN'] ?? ''), '/'));
+    return preg_match('#^https?://[a-z0-9.-]+(:\d+)?$#', $o) ? $o : '';
 }
 
 function qilink_peer_view(array $d, ?array $apps = null): array
 {
     return [
-        'id' => $d['id'], 'name' => $d['name'], 'app' => $d['app_id'],
+        'id' => $d['id'], 'name' => $d['name'], 'app' => $d['app_id'], 'origin' => $d['origin'] ?? '',
         'app_name' => $apps[$d['app_id']] ?? $d['app_id'],
         'online' => time() - (int) $d['last_seen'] <= QILINK_ONLINE,
         'last_seen' => (int) $d['last_seen'] ?: null,
@@ -317,11 +331,11 @@ function qilink_peer_view(array $d, ?array $apps = null): array
     ];
 }
 
-/** Dispositivos com quem um dispositivo pode falar: os do mesmo utilizador, na mesma app (fase 1). */
+/** Dispositivos com quem um dispositivo pode falar: os do mesmo utilizador, na mesma app e na mesma origem. */
 function qilink_peers(array $dev): array
 {
-    $st = db()->prepare('SELECT * FROM qilink_devices WHERE user_id = ? AND app_id = ? AND id <> ? AND revoked_at IS NULL ORDER BY name');
-    $st->execute([$dev['user_id'], $dev['app_id'], $dev['id']]);
+    $st = db()->prepare('SELECT * FROM qilink_devices WHERE user_id = ? AND app_id = ? AND origin = ? AND id <> ? AND revoked_at IS NULL ORDER BY name');
+    $st->execute([$dev['user_id'], $dev['app_id'], $dev['origin'], $dev['id']]);
     return $st->fetchAll();
 }
 
@@ -572,7 +586,7 @@ function qilink_api(string $r, string $method): void
         if (!$p) {
             qilink_error('Code not found or expired.', 404);
         }
-        qilink_json(['code' => $p['code'], 'app' => $p['app_id'], 'app_name' => $p['app_name'], 'name' => $p['name'],
+        qilink_json(['code' => $p['code'], 'app' => $p['app_id'], 'app_name' => $p['app_name'], 'origin' => $p['origin'], 'name' => $p['name'],
             'fingerprint' => substr(hash('sha256', $p['public_key']), 0, 16), 'expires_in' => $p['expires_at'] - $t]);
     }
     if ($r === '/approve' && $post) {
@@ -592,8 +606,8 @@ function qilink_api(string $r, string $method): void
         }
         $id = bin2hex(random_bytes(8));
         $name = qilink_str($in, 'name', 60) ?: $p['name'];
-        $db->prepare('INSERT INTO qilink_devices (id, user_id, app_id, name, public_key, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?, 0)')
-            ->execute([$id, $u['id'], $p['app_id'], $name, $p['public_key'], now()]);
+        $db->prepare('INSERT INTO qilink_devices (id, user_id, app_id, name, public_key, created_at, last_seen, origin) VALUES (?, ?, ?, ?, ?, ?, 0, ?)')
+            ->execute([$id, $u['id'], $p['app_id'], $name, $p['public_key'], now(), $p['origin']]);
         $db->prepare('UPDATE qilink_pairings SET device_id = ?, token = ? WHERE id = ?')
             ->execute([$id, qilink_issue_device_token($id), $p['id']]);
         qilink_json(['ok' => true, 'device' => $id]);
@@ -618,9 +632,24 @@ function qilink_api(string $r, string $method): void
         qilink_json(['ice_servers' => qilink_ice_servers(), 'online_seconds' => QILINK_ONLINE, 'manager' => abs_url(QILINK_PATH)]);
     }
     if ($r === '/pair' && $post) {
-        $app = qilink_app(qilink_str($in, 'app_id', 60));
+        $appId = strtolower(qilink_str($in, 'app_id', 60));
+        if (!preg_match('/^[a-z0-9][a-z0-9._-]{1,59}$/', $appId)) {
+            qilink_error('Invalid app id (use 2-60 letters, digits, dots, dashes or underscores).');
+        }
+        $origin = qilink_origin();
+        $app = qilink_app($appId);
         if (!$app) {
-            qilink_error('Unknown app. Register it in the QiLink backoffice first.', 404);
+            // Apps não precisam de registo: nascem no primeiro emparelhamento (o utilizador aprova-o, mostrando a origem).
+            if ((int) $db->query('SELECT COUNT(*) FROM qilink_apps')->fetchColumn() >= 2000) {
+                qilink_error('Too many apps registered.', 429);
+            }
+            $db->prepare('INSERT OR IGNORE INTO qilink_apps (id, name, origins, created_at) VALUES (?, ?, ?, ?)')
+                ->execute([$appId, $appId, '', now()]);
+            $app = qilink_app($appId);
+        } elseif ($app['origins'] !== '' && !in_array($origin, preg_split('/[\s,]+/', strtolower($app['origins'])) ?: [], true)
+            && $origin !== strtolower(rtrim(base_url(), '/'))) {
+            // App registada pelo administrador com origens restritas.
+            qilink_error('This app is restricted to other sites.', 403);
         }
         $jwk = $in['public_key'] ?? null;
         if (!is_array($jwk) || !qilink_jwk_pem($jwk)) {
@@ -638,8 +667,8 @@ function qilink_api(string $r, string $method): void
         $id = bin2hex(random_bytes(12));
         $secret = qilink_token('p_');
         $pub = json_encode(['kty' => 'EC', 'crv' => 'P-256', 'x' => $jwk['x'], 'y' => $jwk['y']]);
-        $db->prepare('INSERT INTO qilink_pairings (id, app_id, name, public_key, code, secret_hash, ip, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-            ->execute([$id, $app['id'], qilink_str($in, 'name', 60) ?: 'New device', $pub, $code, qilink_hash($secret), client_ip(), $t, $t + QILINK_PAIR_TTL]);
+        $db->prepare('INSERT INTO qilink_pairings (id, app_id, name, public_key, code, secret_hash, ip, created_at, expires_at, origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+            ->execute([$id, $app['id'], qilink_str($in, 'name', 60) ?: 'New device', $pub, $code, qilink_hash($secret), client_ip(), $t, $t + QILINK_PAIR_TTL, $origin]);
         qilink_json(['pairing' => $id, 'secret' => $secret, 'code' => substr($code, 0, 4) . '-' . substr($code, 4),
             'approve_url' => abs_url(QILINK_PATH) . '#approve=' . $code, 'expires_in' => QILINK_PAIR_TTL]);
     }

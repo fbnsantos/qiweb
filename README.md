@@ -74,6 +74,8 @@ uma ligação direta (WebRTC). Depois os dados vão de dispositivo para disposit
 | `/qilink/api/…` | API JSON usada pela PWA e pelo SDK |
 | `/admin/qilink` | Backoffice: apps registadas e origens autorizadas, utilizadores (bloquear), dispositivos (revogar), STUN, limite de dispositivos |
 
+**Apps abertas:** qualquer site pode usar o SDK com o seu `appId` (CORS aberto; a API só usa tokens e chaves por dispositivo). A app é criada no primeiro emparelhamento e a origem do site fica guardada: ao aprovar, a PWA mostra "app X em site.exemplo", e cada dispositivo só vê pares do mesmo utilizador, da mesma app **e da mesma origem** (outro site com o mesmo `appId` não os vê). No backoffice pode-se, opcionalmente, registar uma app com origens para a restringir a esses sites.
+
 **Como um dispositivo entra:** o SDK gera um par de chaves ECDSA P-256 no browser (a privada não é exportável e fica no IndexedDB),
 pede emparelhamento e mostra um código `ABCD-EFGH`. O utilizador aprova-o na PWA. O dispositivo recebe um token de 30 dias e,
 quando expira, renova-o assinando um desafio com a sua chave. As ofertas WebRTC também vão assinadas, e o outro lado verifica-as.
@@ -81,7 +83,7 @@ quando expira, renova-o assinando um desafio com a sua chave. As ofertas WebRTC 
 ```html
 <script src="https://qivolt.com/qilink/sdk.js"></script>
 <script>
-  const qi = await QiLink.init({ appId: 'my-app' });          // registe a app em /admin/qilink (com a origem, se for outro site)
+  const qi = await QiLink.init({ appId: 'my-app' });          // não precisa de registo: a app nasce no primeiro emparelhamento
   qi.on('pairing', ({ code, url }) => …);                       // mostrar o código / link para aprovar
   qi.on('peers', (peers) => …);                                 // outros dispositivos do mesmo utilizador nesta app
   qi.on('connection', (conn) => conn.on('message', console.log));

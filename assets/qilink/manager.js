@@ -94,7 +94,7 @@
         $('#pair-info').hidden = true;
         try {
             pending = await api('/pairing?code=' + encodeURIComponent(code));
-            $('#pair-info').innerHTML = `<p><b>${esc(pending.app_name)}</b> wants to join as <b>${esc(pending.name)}</b>.</p>
+            $('#pair-info').innerHTML = `<p><b>${esc(pending.app_name)}</b>${pending.origin ? ` on <b class="mono">${esc(pending.origin.replace(/^https?:\/\//, ''))}</b>` : ''} wants to join as <b>${esc(pending.name)}</b>.</p>
                 <p class="hint">Key fingerprint <span class="mono">${esc(pending.fingerprint)}</span> · expires in ${Math.ceil(pending.expires_in / 60)} min.
                 Approve only if you started this on one of your devices.</p>
                 <label for="pair-name">Device name</label>
@@ -140,7 +140,7 @@
             r.devices.forEach((d) => (byApp[d.app_name] ||= []).push(d));
             box.innerHTML = Object.entries(byApp).map(([app, list]) => `<p class="app-title">${esc(app)}</p><ul class="devices">`
                 + list.map((d) => `<li data-id="${d.id}"><span class="dot${d.online ? ' on' : ''}" title="${d.online ? 'online' : 'offline'}"></span>
-                    <span class="name"><b>${esc(d.name)}</b><span class="hint">${d.online ? 'online now' : ago(d.last_seen)} · key ${esc(d.fingerprint)}</span></span>
+                    <span class="name"><b>${esc(d.name)}</b><span class="hint">${d.online ? 'online now' : ago(d.last_seen)}${d.origin ? ' · ' + esc(d.origin.replace(/^https?:\/\//, '')) : ''} · key ${esc(d.fingerprint)}</span></span>
                     <button class="small" data-act="rename">Rename</button><button class="small danger" data-act="revoke">Revoke</button></li>`).join('')
                 + '</ul>').join('');
         } catch (err) { /* mostrado pelo login */ }

@@ -64,7 +64,7 @@ foreach ($apps as $a) {
         <h3><?= $current ? 'Editar app' : 'Registar app' ?></h3>
         <label>Identificador <input name="id" required pattern="[a-z0-9_-]+" value="<?= e($current['id'] ?? '') ?>" <?= $current ? 'readonly' : '' ?> placeholder="notas-familia"></label>
         <label>Nome <input name="name" required maxlength="80" value="<?= e($current['name'] ?? '') ?>" placeholder="Notas da família"></label>
-        <label>Origens autorizadas (uma por linha)
+        <label>Origens autorizadas (opcional, uma por linha; vazio = qualquer site, e o utilizador vê a origem ao aprovar)
             <textarea name="origins" rows="3" placeholder="https://app.exemplo.pt&#10;http://localhost:5173"><?= e($current['origins'] ?? '') ?></textarea></label>
         <button class="btn primary"><?= $current ? 'Guardar' : 'Registar' ?></button>
         <?php if ($current): ?><a class="btn" href="/admin/qilink">Cancelar</a><?php endif; ?>
