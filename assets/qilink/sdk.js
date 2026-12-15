@@ -639,7 +639,7 @@
                     for (const s of signals) await this._incoming(s.from, s.data).catch((e) => console.warn('QiLink:', e));
                     for (const s of relay) await this._incomingRelay(s.from, s.data).catch((e) => console.warn('QiLink:', e));
                     // Mais depressa enquanto há ligações a abrir ou a trocar dados pelo relay.
-                    const busy = [...this._conns.values()].some((c) => c.state === 'connecting') || [...this._rconns.values()].length > 0;
+                    const busy = [...this._conns.values()].some((c) => c.state === 'connecting') || Date.now() - (this._relayAt || 0) < 15000;
                     await sleep(busy || signals.length || relay.length ? 600 : 2000);
                 } catch (e) {
                     if (e.status === 403 && !this.state.device) continue; // revogado: volta a pedir emparelhamento
@@ -672,6 +672,7 @@
 
         async _incomingRelay(from, msg) {
             if (!msg || !msg.t) return;
+            this._relayAt = Date.now();
             const conn = this._rconns.get(from);
             if (msg.t === 'rmsg') {
                 if (conn && conn.sid === msg.sid) await conn._onMsg(msg);
@@ -692,6 +693,7 @@
         }
 
         _relaySend(to, data) {
+            this._relayAt = Date.now();
             return this._authed(() => this._api('/relay/send', { to, data }));
         }
 

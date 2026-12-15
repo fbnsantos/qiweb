@@ -34,8 +34,16 @@ function qilink_enabled(): bool
     return setting('qilink_enabled', '1') === '1';
 }
 
+/** Versão do esquema QiLink (PRAGMA user_version): sobe-a sempre que a migração abaixo mudar. */
+const QILINK_SCHEMA = 3;
+
 function qilink_migrate(PDO $pdo): void
 {
+    // Esta função corre em todos os pedidos do site (db() -> migrate()), incluindo cada poll de cada dispositivo:
+    // quando o esquema já está em dia, não faz nada (antes eram ~25 comandos SQL por pedido).
+    if ((int) $pdo->query('PRAGMA user_version')->fetchColumn() >= QILINK_SCHEMA) {
+        return;
+    }
     $pdo->exec(<<<SQL
     CREATE TABLE IF NOT EXISTS qilink_users (
         id INTEGER PRIMARY KEY,
@@ -145,6 +153,7 @@ function qilink_migrate(PDO $pdo): void
         $pdo->prepare('INSERT OR IGNORE INTO qilink_apps (id, name, origins, created_at) VALUES (?, ?, ?, ?)')
             ->execute(['qilink-demo', 'QiLink demo', '', now()]);
     }
+    $pdo->exec('PRAGMA user_version = ' . QILINK_SCHEMA);
 }
 
 /* ---------- Utilitários ---------- */
