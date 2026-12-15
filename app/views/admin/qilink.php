@@ -35,7 +35,14 @@ foreach ($apps as $a) {
     <div class="stat"><b><?= $stats['devices'] ?></b><span>dispositivos ativos</span></div>
     <div class="stat"><b><?= $stats['online'] ?></b><span>online agora</span></div>
     <div class="stat"><b><?= $stats['pending'] ?></b><span>mensagens de sinalização por entregar</span></div>
+    <div class="stat"><b><?= $stats['relay_n'] ?> · <?= $stats['relay_mb'] ?> MB</b><span>mensagens do relay HTTP por entregar</span></div>
+    <div class="stat"><b><?= $stats['db_mb'] ?> MB</b><span>base de dados (+ <?= $stats['wal_mb'] ?> MB de ficheiro -wal)</span></div>
 </div>
+<form method="post" style="margin:8px 0">
+    <?= csrf_field() ?><input type="hidden" name="action" value="maintenance">
+    <button class="btn" onclick="return confirm('Apagar as mensagens do relay por entregar e compactar a base de dados? Pode demorar alguns segundos.')">Limpar relay e compactar a base de dados</button>
+    <span class="hint">Se o site estiver lento e o ficheiro -wal ou a base de dados forem grandes, use este botão.</span>
+</form>
 
 <section class="card">
     <h2>Apps</h2>

@@ -35,7 +35,7 @@ function qilink_enabled(): bool
 }
 
 /** Versão do esquema QiLink (PRAGMA user_version): sobe-a sempre que a migração abaixo mudar. */
-const QILINK_SCHEMA = 3;
+const QILINK_SCHEMA = 4;
 
 function qilink_migrate(PDO $pdo): void
 {
@@ -123,6 +123,8 @@ function qilink_migrate(PDO $pdo): void
         created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS qilink_relay_to ON qilink_relay(to_device, id);
+    CREATE INDEX IF NOT EXISTS qilink_relay_at ON qilink_relay(created_at);
+    CREATE INDEX IF NOT EXISTS qilink_signals_at ON qilink_signals(created_at);
     CREATE INDEX IF NOT EXISTS qilink_devices_user ON qilink_devices(user_id, app_id);
     SQL);
     // Colunas acrescentadas depois: preferências de relay (TURN) de cada utilizador.
@@ -440,6 +442,10 @@ function qilink_cleanup(): void
     $db = db();
     $db->prepare('DELETE FROM qilink_signals WHERE created_at < ?')->execute([$t - QILINK_SIGNAL_TTL]);
     $db->prepare('DELETE FROM qilink_relay WHERE created_at < ?')->execute([$t - QILINK_RELAY_TTL]);
+    try {
+        $db->exec('PRAGMA wal_checkpoint(PASSIVE)'); // com muitos pedidos o ficheiro -wal pode crescer e atrasar o site todo
+    } catch (PDOException $e) {
+    }
     $db->prepare('DELETE FROM qilink_codes WHERE expires_at < ?')->execute([$t - 3600]);
     $db->prepare('DELETE FROM qilink_pairings WHERE expires_at < ?')->execute([$t - 3600]);
     $db->prepare('DELETE FROM qilink_challenges WHERE expires_at < ?')->execute([$t]);
@@ -880,6 +886,16 @@ function admin_qilink(string $method): void
                 $db->prepare('DELETE FROM qilink_sessions WHERE user_id = ?')->execute([(int) ($_POST['id'] ?? 0)]);
             }
             flash($action === 'user_block' ? 'Utilizador bloqueado.' : 'Utilizador desbloqueado.');
+        } elseif ($action === 'maintenance') {
+            $db->exec('DELETE FROM qilink_relay');
+            $db->prepare('DELETE FROM qilink_signals WHERE created_at < ?')->execute([time() - QILINK_SIGNAL_TTL]);
+            try {
+                $db->exec('PRAGMA wal_checkpoint(TRUNCATE)');
+                $db->exec('VACUUM');
+                flash('Relay limpo e base de dados compactada.');
+            } catch (PDOException $e) {
+                flash('Relay limpo, mas não foi possível compactar agora: ' . $e->getMessage(), 'error');
+            }
         } elseif ($action === 'device_revoke') {
             $db->prepare('UPDATE qilink_devices SET revoked_at = ? WHERE id = ?')->execute([now(), (string) ($_POST['id'] ?? '')]);
             $db->prepare('DELETE FROM qilink_tokens WHERE device_id = ?')->execute([(string) ($_POST['id'] ?? '')]);
@@ -893,7 +909,12 @@ function admin_qilink(string $method): void
         'devices' => (int) $db->query('SELECT COUNT(*) FROM qilink_devices WHERE revoked_at IS NULL')->fetchColumn(),
         'online' => (int) $db->query('SELECT COUNT(*) FROM qilink_devices WHERE revoked_at IS NULL AND last_seen > ' . ($t - QILINK_ONLINE))->fetchColumn(),
         'pending' => (int) $db->query('SELECT COUNT(*) FROM qilink_signals')->fetchColumn(),
+        'relay_n' => (int) $db->query('SELECT COUNT(*) FROM qilink_relay')->fetchColumn(),
+        'relay_mb' => round((int) $db->query('SELECT COALESCE(SUM(size), 0) FROM qilink_relay')->fetchColumn() / 1048576, 1),
     ];
+    $dbPath = (string) config('db_path', ROOT . '/data/site.sqlite');
+    $stats['db_mb'] = is_file($dbPath) ? round(filesize($dbPath) / 1048576, 1) : 0;
+    $stats['wal_mb'] = is_file($dbPath . '-wal') ? round(filesize($dbPath . '-wal') / 1048576, 1) : 0;
     admin_render('qilink', [
         'title' => 'QiLink',
         'stats' => $stats,
